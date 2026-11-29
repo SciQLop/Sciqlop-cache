@@ -192,15 +192,27 @@ class _Store : private Policies..., private _ForkAware
         + " ON CONFLICT(key) DO UPDATE SET path = excluded.path, size = excluded.size,"
         + " value = NULL" + _upsert_extra_set() + ";"
     };
+    // add(): an expired row the bg thread has not deleted yet is absent, as for
+    // get(), so the upsert overwrites only such a row (never one on an Index).
+    // One statement, so two processes adding over it can't both win.
+    static std::string _only_if_expired() { return " WHERE NOT (1=1" + _where_valid() + ")"; }
     CompiledStatement INSERT_VALUE_STMT {
-        std::string("INSERT OR IGNORE INTO cache (key, value, size") + _insert_extra_cols()
-        + ") VALUES (?, ?, ?" + _insert_extra_placeholders() + ");"
+        std::string("INSERT INTO cache (key, value, size") + _insert_extra_cols()
+        + ", path) VALUES (?, ?, ?" + _insert_extra_placeholders() + ", NULL)"
+        + " ON CONFLICT(key) DO UPDATE SET value = excluded.value, size = excluded.size,"
+        + " path = NULL" + _upsert_extra_set() + _only_if_expired() + ";"
     };
     CompiledStatement INSERT_PATH_STMT {
-        std::string("INSERT OR IGNORE INTO cache (key, path, size") + _insert_extra_cols()
-        + ") VALUES (?, ?, ?" + _insert_extra_placeholders() + ");"
+        std::string("INSERT INTO cache (key, path, size") + _insert_extra_cols()
+        + ", value) VALUES (?, ?, ?" + _insert_extra_placeholders() + ", NULL)"
+        + " ON CONFLICT(key) DO UPDATE SET path = excluded.path, size = excluded.size,"
+        + " value = NULL" + _upsert_extra_set() + _only_if_expired() + ";"
     };
     CompiledStatement DELETE_STMT { "DELETE FROM cache WHERE key = ?;" };
+    // del(): removes the row even when expired, but reports only a live one.
+    CompiledStatement DELETE_LIVE_STMT {
+        std::string("DELETE FROM cache WHERE key = ? RETURNING 1=1") + _where_valid() + ";"
+    };
     CompiledStatement SET_META_STMT { "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?);" };
     CompiledStatement GET_META_STMT { "SELECT value FROM meta WHERE key = ?;" };
     CompiledStatement META_SIZE_STMT { "SELECT value FROM meta WHERE key = 'size';" };
@@ -251,7 +263,7 @@ class _Store : private Policies..., private _ForkAware
         std::vector<CompiledStatement*> stmts = {
             &KEYS_STMT, &EXISTS_STMT, &GET_STMT,
             &REPLACE_VALUE_STMT, &REPLACE_PATH_STMT,
-            &INSERT_VALUE_STMT, &INSERT_PATH_STMT, &DELETE_STMT,
+            &INSERT_VALUE_STMT, &INSERT_PATH_STMT, &DELETE_STMT, &DELETE_LIVE_STMT,
             &SET_META_STMT, &GET_META_STMT, &META_SIZE_STMT, &META_COUNT_STMT,
             &META_FILE_SIZE_STMT,
             &INCR_GET_STMT, &INCR_UPDATE_STMT
@@ -1555,13 +1567,9 @@ public:
         // both the row and its file.
         auto db = this->db();
         _NestedTxn txn(*this);
-        if (!db->exec(DELETE_STMT, key) || sqlite3_changes(db->get()) == 0)
-        {
-            txn.rollback();
-            return false;
-        }
+        const bool live = db->template exec<std::size_t>(DELETE_LIVE_STMT, key).value_or(0) != 0;
         txn.commit();
-        return true;
+        return live;
     }
 
     inline std::optional<Buffer> pop(const std::string& key)
@@ -1702,11 +1710,9 @@ public:
         _NestedTxn txn(*this);
 
         int64_t current = default_value;
-        if (auto blob = db->template exec<std::vector<char>>(INCR_GET_STMT, key))
-        {
-            if (blob->size() == sizeof(int64_t))
-                std::memcpy(&current, blob->data(), sizeof(int64_t));
-        }
+        const auto blob = db->template exec<std::vector<char>>(INCR_GET_STMT, key);
+        if (blob && blob->size() == sizeof(int64_t))
+            std::memcpy(&current, blob->data(), sizeof(int64_t));
 
         // A file-backed row is rewritten to a blob below (path = NULL); the
         // cache_trash_update trigger queues its displaced file in trash.
@@ -1719,6 +1725,9 @@ public:
         std::memcpy(buf.data(), &new_value, sizeof(int64_t));
         auto data = std::span<const char>(buf.data(), buf.size());
 
+        // A live row keeps its expiry and tag; a missing or expired one
+        // starts over as a fresh entry, as get() would see it.
+        if (blob)
         {
             auto binded = INCR_UPDATE_STMT.bind_all();
             int i = 1;
@@ -1728,7 +1737,7 @@ public:
             sql_bind(binded.get(), i++, key);
             _step_write(binded);
         }
-        if (sqlite3_changes(db->get()) == 0)
+        else
         {
             auto binded = REPLACE_VALUE_STMT.bind_all();
             _bind_core_and_policies(binded.get(), key, data, sizeof(int64_t),

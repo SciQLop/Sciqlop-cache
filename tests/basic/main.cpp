@@ -228,6 +228,34 @@ SCENARIO("Testing sciqlop_cache more advanced operations", "[cache]")
             REQUIRE_FALSE(cache.get("key1").has_value());
         }
 
+        WHEN("we add over an already expired key")
+        {
+            const std::vector<char> big(20000, 'b');
+            cache.set("small", original_value1, 0s);
+            cache.set("big", big, 0s);
+            REQUIRE(cache.add("small", original_value2));
+            REQUIRE(cache.add("big", original_value2, std::string("t")));
+            REQUIRE(cache.get("small")->to_vector() == original_value2);
+            REQUIRE(cache.get("big")->to_vector() == original_value2);
+            REQUIRE_FALSE(std::get<0>(*cache.expire_and_tag("small")).has_value());
+            REQUIRE(std::get<1>(*cache.expire_and_tag("big")) == "t");
+            REQUIRE_FALSE(cache.add("small", original_value1));
+        }
+
+        WHEN("we incr an already expired key")
+        {
+            cache.set("counter", original_value1, 0s);
+            REQUIRE(cache.incr("counter", 1, 10) == 11);
+            REQUIRE(cache.get("counter").has_value());
+        }
+
+        WHEN("we delete an already expired key")
+        {
+            cache.set("key1", original_value1, 0s);
+            REQUIRE_FALSE(cache.del("key1"));
+            REQUIRE(cache.add("key1", original_value2));
+        }
+
         WHEN("we use keys containing NUL bytes")
         {
             const std::string k1("\0i42", 4);

@@ -50,7 +50,8 @@ Expiration and tags
     # 2
 
 ``expire`` takes seconds (int or float) or a :class:`datetime.timedelta`. Expired
-entries are invisible right away, and a background thread deletes them.
+entries are absent right away, for every operation (``add()`` can store over one), and a
+background thread deletes them.
 
 ``keys(tag=...)`` and ``iterkeys(tag=...)`` list only the keys stored with that tag.
 Tags are indexed, so this does not scan the whole cache.

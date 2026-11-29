@@ -59,7 +59,7 @@ Why does ``len()`` count an entry that just expired?
 
 ``len()`` reads a counter kept in the database, which is O(1). An entry that expired but
 hasn't been deleted yet by the background thread still counts, for about a second.
-``get()`` never returns it. diskcache's ``len()`` behaves the same.
+Every other operation treats it as absent. diskcache's ``len()`` behaves the same.
 
 Does it work on Windows?
 ========================

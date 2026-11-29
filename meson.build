@@ -250,6 +250,12 @@ if not get_option('disable_python_wrapper')
         is_parallel : false,
         timeout : 60,
     )
+    test('test_expired_entries', python3,
+        args:files('tests/python/test_expired_entries.py'),
+        env : {'PYTHONPATH': meson.current_build_dir()},
+        is_parallel : false,
+        timeout : 120,
+    )
     test('test_set_write_failure', python3,
         args:files('tests/python/test_set_write_failure.py'),
         env : {'PYTHONPATH': meson.current_build_dir()},
