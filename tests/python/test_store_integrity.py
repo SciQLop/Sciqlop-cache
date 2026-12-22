@@ -286,6 +286,27 @@ class VeryOldStore(_TempStore):
         self.assertEqual([opener.wait() for opener in openers], [0] * 6)
 
 
+# Goes on using a store that gets damaged: works again at the end.
+_KEEPS_READING = """
+import sys, time
+from pysciqlop_cache import Cache
+cache = Cache(sys.argv[1])
+print("ready", flush=True)
+end = time.time() + 4
+while time.time() < end:
+    try:
+        for i in range(0, 2000, 7):
+            cache.get(f"k{i}")
+        cache.set("other", 1)
+    except RuntimeError as error:
+        last, at = error, time.time()
+    time.sleep(0.01)
+cache.set("other", 2)
+assert cache.get("other") == 2
+assert "at" not in globals() or time.time() - at > 1, last
+"""
+
+
 class CorruptedDatabase(_TempStore):
     def damaged(self, cls, damage):
         path = tempfile.mkdtemp(dir=self.dir)
@@ -294,27 +315,146 @@ class CorruptedDatabase(_TempStore):
         damage(sorted(Path(path).rglob("sciqlop-cache.db"))[0])
         return path
 
-    def test_opening_raises_a_dedicated_error(self):
-        def garbage(db): db.write_bytes(b"not a database" * 5000)
-        def cut(db): os.truncate(db, db.stat().st_size // 2)
-        for cls in (Cache, Index, FanoutCache, FanoutIndex):
-            for damage in (garbage, cut):
+    @staticmethod
+    def garbage(db):
+        # In place: shortening a file another process maps would kill that process.
+        with open(db, "r+b") as f:
+            f.write(b"\xff" * db.stat().st_size)
+
+    @staticmethod
+    def cut(db):
+        os.truncate(db, db.stat().st_size // 2)
+
+    @staticmethod
+    def scribble(db):
+        with open(db, "r+b") as f:
+            for offset in range(16 * 4096, db.stat().st_size, 4096):
+                f.seek(offset)
+                f.write(b"\xff" * 200)
+
+    def test_opening_an_index_raises_a_dedicated_error(self):
+        for cls in (Index, FanoutIndex):
+            for damage in (self.garbage, self.cut):
                 with self.subTest(cls=cls.__name__, damage=damage.__name__):
                     with self.assertRaises(pysciqlop_cache.CorruptedError):
                         cls(self.damaged(cls, damage))
         self.assertTrue(issubclass(pysciqlop_cache.CorruptedError, RuntimeError))
 
-    def test_reading_a_damaged_page_raises_it_too(self):
-        def scribble(db):
-            with open(db, "r+b") as f:
-                for offset in range(16 * 4096, db.stat().st_size, 4096):
-                    f.seek(offset)
-                    f.write(b"\xff" * 200)
-        index = Index(self.damaged(Index, scribble))
+    def test_reading_a_damaged_page_of_an_index_raises_it_too(self):
+        index = Index(self.damaged(Index, self.scribble))
         self.addCleanup(index.close)
-        with self.assertRaises(pysciqlop_cache.CorruptedError):
-            for i in range(2000):
-                index.get(f"k{i}")
+        for _ in range(2):
+            with self.assertRaises(pysciqlop_cache.CorruptedError):
+                for i in range(2000):
+                    index.get(f"k{i}")
+
+    def check_works(self, cache):
+        cache.set("new", 1)
+        cache.set("big", BIG_FILE_VALUE)
+        self.assertEqual(cache.get("new"), 1)
+        self.assertEqual(cache.get("big"), BIG_FILE_VALUE)
+        self.assertTrue(cache.check().ok)
+
+    def test_opening_a_cache_starts_it_again(self):
+        for cls in (Cache, FanoutCache):
+            for damage in (self.garbage, self.cut):
+                with self.subTest(cls=cls.__name__, damage=damage.__name__):
+                    path = self.damaged(cls, damage)
+                    with contextlib.closing(cls(path)) as cache:
+                        self.check_works(cache)
+                    with contextlib.closing(cls(path)) as cache:
+                        self.assertEqual(cache.get("new"), 1)
+
+    def test_old_value_files_are_removed(self):
+        with contextlib.closing(self.open()) as cache:
+            cache.set("big", BIG_FILE_VALUE)
+        file, = self.value_files()
+        os.utime(file, (time.time() - 3600,) * 2)  # young ones may be a write in progress
+        self.garbage(Path(self.dir) / "sciqlop-cache.db")
+        self.open()
+        self.assertEqual(self.value_files(), [])
+
+    def test_a_fanout_cache_keeps_its_shards_and_healthy_entries(self):
+        path = tempfile.mkdtemp(dir=self.dir)
+        with contextlib.closing(FanoutCache(path, shard_count=3)) as cache:
+            for i in range(300):
+                cache.set(f"k{i}", i)
+        self.garbage(sorted(Path(path).rglob("sciqlop-cache.db"))[0])
+        with contextlib.closing(FanoutCache(path)) as cache:
+            left = [i for i in range(300) if cache.get(f"k{i}") == i]
+        self.assertEqual(len(list(Path(path).iterdir())), 3)
+        self.assertGreater(len(left), 150)
+
+    def test_an_open_cache_starts_again_after_one_error(self):
+        path = self.damaged(Cache, lambda db: None)
+        cache = Cache(path, max_size=50_000_000)
+        self.addCleanup(cache.close)
+        cache.set(("a", "tuple"), 1)
+        cache.close()
+        cache = Cache(path)
+        self.addCleanup(cache.close)
+        other = _python(_KEEPS_READING, path)
+        self.addCleanup(other.stdout.close)
+        self.addCleanup(other.wait)
+        self.assertEqual(other.stdout.readline().strip(), "ready")
+        self.scribble(Path(path) / "sciqlop-cache.db")
+        errors = 0
+        for i in range(2000):
+            try:
+                cache.get(f"k{i}")
+            except pysciqlop_cache.CorruptedError:
+                errors += 1
+        self.assertEqual(errors, 1)
+        self.check_works(cache)
+        cache.set(("another", "tuple"), 2)
+        cache.close()
+        reopened = Cache(path)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.get_meta(pysciqlop_cache._META_MAX_SIZE), "50000000")
+        self.assertIn(("another", "tuple"), list(reopened))
+        self.assertEqual(other.wait(20), 0)
+
+    def test_only_its_own_value_files_are_removed(self):
+        path = Path(self.damaged(Cache, lambda db: None))
+        with contextlib.closing(Cache(str(path / "nested"))) as nested:
+            nested.set("k", b"x" * 50_000)
+        mine = [path / "notes.txt", path / "sub" / "data.csv", path / "ab" / "cd" / "mine.txt"]
+        for file in mine:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("mine")
+        an_hour_ago = time.time() - 3600
+        for file in path.rglob("*"):
+            os.utime(file, (an_hour_ago, an_hour_ago))
+        self.garbage(path / "sciqlop-cache.db")
+        with contextlib.closing(Cache(str(path))) as cache:
+            self.assertEqual(len(cache), 0)  # it did start again
+        self.assertEqual([file for file in mine if not file.exists()], [])
+        with contextlib.closing(Cache(str(path / "nested"))) as nested:
+            self.assertEqual(nested.get("k"), b"x" * 50_000)
+
+    def test_a_process_that_died_while_repairing(self):
+        cache = self.open()
+        cache.set("k", 1)
+        # Not this process: its sqlite3 module would drop the store's file locks.
+        subprocess.run([sys.executable, "-c", "import sqlite3, sys; db = sqlite3.connect(sys.argv[1]);"
+                        "[db.execute(f'DROP TABLE {t}') for t in ('cache', 'meta', 'trash')]; db.commit()",
+                        self.dir + "/sciqlop-cache.db"], check=True)
+        with self.assertRaises(RuntimeError):
+            cache.set("k", 2)
+        self.check_works(cache)
+
+    def test_a_file_without_header_is_only_replaced_once_nobody_uses_it(self):
+        path = self.damaged(Cache, lambda db: None)
+        user = _python("import sys; from pysciqlop_cache import Cache; c = Cache(sys.argv[1]);"
+                       "print('ready', flush=True); sys.stdin.readline()", path, stdin=subprocess.PIPE)
+        with user:
+            self.assertEqual(user.stdout.readline().strip(), "ready")
+            self.garbage(Path(path) / "sciqlop-cache.db")
+            with self.assertRaises(pysciqlop_cache.CorruptedError):
+                Cache(path, timeout=1)
+            user.stdin.close()
+        with contextlib.closing(Cache(path)) as cache:
+            self.check_works(cache)
 
     def test_other_failures_are_not_corruption(self):
         def folder(db): db.unlink(); db.mkdir()
@@ -428,6 +568,62 @@ print("ready", flush=True)
 while time.time() < end:
     cache.set("k", b"x" * 5000)
 """
+
+
+# Each thread is in a transaction on its store and uses the other's.
+_CROSSED_TRANSACTIONS = """
+import sys, threading
+from pysciqlop_cache import Cache, FanoutCache, Timeout
+if sys.argv[2] == "FanoutCache":
+    cache = FanoutCache(sys.argv[1], timeout=1.5, shard_count=2)
+    keys = [f"k{i}" for i in range(100)]
+    with cache.transact("k0"):
+        found = []
+        def probe(key):
+            try: cache.set(key, 0); found.append(None)
+            except Timeout: found.append(key)
+        # simplify: finds a key of the same shard, the one that has to wait
+        for key in keys[1:]:
+            found.clear()
+            t = threading.Thread(target=probe, args=(key,)); t.start(); t.join()
+            if found[0] is None: other = key; break
+    stores = [(cache, "k0"), (cache, other)]
+    enter = lambda i: cache.transact(stores[i][1])
+else:
+    stores = [(Cache(sys.argv[1] + f"/{i}", timeout=1.5), "k") for i in range(2)]
+    enter = lambda i: stores[i][0].transact()
+barrier, results = threading.Barrier(2), []
+def work(i):
+    try:
+        with enter(i):
+            barrier.wait()
+            store, key = stores[1 - i]
+            store.set(key, i)
+        results.append("done")
+    except Timeout:
+        results.append("timeout")
+threads = [threading.Thread(target=work, args=(i,)) for i in range(2)]
+for t in threads: t.start()
+for t in threads: t.join()
+assert "timeout" in results, results
+for store, key in stores:
+    store.set(key, "after")
+    assert store.get(key) == "after"
+"""
+
+
+class CrossedTransactions(_TempStore):
+    def test_one_thread_times_out(self):
+        for cls in ("Cache", "FanoutCache"):
+            with self.subTest(cls=cls):
+                process = _python(_CROSSED_TRANSACTIONS, tempfile.mkdtemp(dir=self.dir), cls)
+                self.addCleanup(process.stdout.close)
+                try:
+                    self.assertEqual(process.wait(20), 0)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                    self.fail("the two threads wait for each other forever")
 
 
 class WritersTakeTurns(_TempStore):

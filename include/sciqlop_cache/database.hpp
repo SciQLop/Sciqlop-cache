@@ -23,6 +23,7 @@
 #include <sqlite3.h>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 struct SQLiteDeleter
@@ -103,9 +104,17 @@ struct corrupted_error : std::runtime_error
     using std::runtime_error::runtime_error;
 };
 
-[[noreturn]] inline void throw_sqlite_error(int rc, const std::string& msg)
+// Client data of a connection: a bool, set by a failure that may come from a
+// damaged database (see _Store::_repair_open_database).
+inline constexpr const char* suspect_flag_name = "sciqlop_suspect";
+
+[[noreturn]] inline void throw_sqlite_error(sqlite3* db, int rc, const std::string& msg)
 {
     const int primary = rc & 0xff;
+    // SQLITE_ERROR: a missing table, if the process repairing it died half-way.
+    if (primary == SQLITE_CORRUPT || primary == SQLITE_NOTADB || primary == SQLITE_ERROR)
+        if (auto* suspect = static_cast<bool*>(sqlite3_get_clientdata(db, suspect_flag_name)))
+            *suspect = true;
     if (primary == SQLITE_CORRUPT || primary == SQLITE_NOTADB)
         throw corrupted_error(msg);
     if (primary == SQLITE_BUSY || primary == SQLITE_LOCKED)
@@ -141,7 +150,7 @@ inline void register_unix_now(sqlite3* db)
         { sqlite3_result_double(ctx, sqlite_unix_now()); },
         nullptr, nullptr, nullptr);
     if (rc != SQLITE_OK)
-        throw_sqlite_error(rc, "Failed to register unix_now()");
+        throw_sqlite_error(db, rc, "Failed to register unix_now()");
 }
 
 template <typename rtype>
@@ -279,7 +288,7 @@ public:
             auto msg = std::string("Failed to prepare SQL statement: ")
                 + sqlite3_errmsg(db);
             stmt = nullptr;
-            throw_sqlite_error(rc, msg);
+            throw_sqlite_error(db, rc, msg);
         }
         return true;
     }
@@ -345,8 +354,7 @@ public:
                         + (errMsg ? errMsg : "unknown error");
                     if (errMsg)
                         sqlite3_free(errMsg);
-                    db = nullptr;
-                    throw_sqlite_error(rc, msg);
+                    throw_sqlite_error(std::exchange(db, nullptr), rc, msg);
                 }
         }
     }
@@ -426,7 +434,7 @@ public:
                     + (errMsg ? errMsg : "unknown error");
                 if (errMsg)
                     sqlite3_free(errMsg);
-                throw_sqlite_error(rc, msg);
+                throw_sqlite_error(db, rc, msg);
             }
             committed = true;
             return true;
@@ -471,6 +479,7 @@ class Database
 {
 private:
     BusyWait _busy_wait; // the connection points to it
+    bool _suspect = false; // same
     std::unique_ptr<sqlite3, SQLiteDeleter> db;
 
     void _ensure_parent_directory(const std::filesystem::path& db_path)
@@ -521,6 +530,9 @@ public:
                 throw std::runtime_error(msg);
             }
             db.reset(tmp_db);
+            _suspect = false;
+            if (sqlite3_set_clientdata(tmp_db, suspect_flag_name, &_suspect, nullptr) != SQLITE_OK)
+                throw std::bad_alloc();
             register_unix_now(tmp_db);
         }
         else
@@ -575,6 +587,10 @@ public:
 
     [[nodiscard]] inline bool opened() const { return db != nullptr; }
 
+    // True once after a failure that may come from a damaged database.
+    [[nodiscard]] inline bool take_suspicion() { return std::exchange(_suspect, false); }
+    [[nodiscard]] inline bool suspect() const { return _suspect; }
+
     [[nodiscard]] inline bool exec(const std::string& sql)
     {
         PROFILE_HERE_N(std::source_location::current().function_name());
@@ -587,7 +603,7 @@ public:
                 + " while executing: " + sql;
             if (errMsg)
                 sqlite3_free(errMsg);
-            throw_sqlite_error(rc, msg);
+            throw_sqlite_error(db.get(), rc, msg);
         }
         return true;
     }
@@ -645,7 +661,7 @@ public:
                 auto* dbh = sqlite3_db_handle(stmt.get());
                 if (dbh) msg += std::string(": ") + sqlite3_errmsg(dbh);
             }
-            throw_sqlite_error(rc, msg);
+            throw_sqlite_error(db.get(), rc, msg);
         }
     }
 

@@ -79,15 +79,12 @@ SCENARIO("Limit testing sciqlop_cache", "[cache]")
         corrupt << "NOT A REAL SQLITE FILE";
         corrupt.close();
 
-        THEN("Cache initialization should throw")
+        THEN("an index refuses it, a cache starts again")
         {
-            REQUIRE_THROWS_AS(
-                [&]()
-                {
-                    Cache c(db_path.path(), 1000);
-                    c.opened();
-                }(),
-                std::runtime_error);
+            REQUIRE_THROWS_AS(Index(db_path.path()), corrupted_error);
+            Cache cache(db_path.path(), 1000);
+            REQUIRE(cache.set("key", std::string("value")));
+            REQUIRE(cache.get("key").has_value());
         }
     }
 

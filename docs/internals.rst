@@ -209,6 +209,12 @@ Every connection runs with ``journal_mode=WAL``, ``synchronous=NORMAL``,
 ``synchronous=NORMAL`` trades the durability of the very last transaction on a power
 loss for much higher throughput. A process crash or a clean exit loses nothing.
 
+With ``NORMAL``, the first commit after each checkpoint still waits for the disk while it
+holds the write lock. ``Cache`` and ``FanoutCache`` skip that sync, so a busy disk doesn't
+make other processes wait. Their checkpoints still sync, without the lock. The price: a
+power cut within about a second of a checkpoint can damage the database, and the cache then
+starts again empty. ``Index`` and ``FanoutIndex`` keep every sync.
+
 Tests
 =====
 

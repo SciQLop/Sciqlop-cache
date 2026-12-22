@@ -405,6 +405,11 @@ public:
             && name.find_first_not_of("0123456789", _uuid_length + 1) == std::string::npos;
     }
 
+    [[nodiscard]] static std::filesystem::path relative_path(const std::string& filename)
+    {
+        return std::filesystem::path(filename.substr(0, 2)) / filename.substr(2, 2) / filename;
+    }
+
     // Not thread-safe: called under the store mutex.
     [[nodiscard]] inline std::string generate_random_filename()
     {
@@ -496,8 +501,7 @@ public:
         for (int attempt = 0; attempt < 16; ++attempt)
         {
             const std::string filename = next_name();
-            auto rel_path = std::filesystem::path(filename.substr(0, 2))
-                / filename.substr(2, 2) / filename;
+            auto rel_path = relative_path(filename);
             if (_write_exclusive(_path / rel_path, value))
                 return rel_path;
         }
