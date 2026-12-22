@@ -404,7 +404,8 @@ class CorruptedDatabase(_TempStore):
                 cache.get(f"k{i}")
             except pysciqlop_cache.CorruptedError:
                 errors += 1
-        self.assertEqual(errors, 1)
+        self.assertLessEqual(errors, 1)  # none if the other process was first
+        self.assertIsNone(cache.get("k0"))
         self.check_works(cache)
         cache.set(("another", "tuple"), 2)
         cache.close()
@@ -413,6 +414,34 @@ class CorruptedDatabase(_TempStore):
         self.assertEqual(reopened.get_meta(pysciqlop_cache._META_MAX_SIZE), "50000000")
         self.assertIn(("another", "tuple"), list(reopened))
         self.assertEqual(other.wait(20), 0)
+
+    def damaged_while_open(self, **kwargs):
+        """An open cache that just raised, with bytes of the damage."""
+        path = self.damaged(Cache, lambda db: None)
+        cache = Cache(path, **kwargs)
+        self.addCleanup(cache.close)
+        self.scribble(Path(path) / "sciqlop-cache.db")
+        with self.assertRaises(pysciqlop_cache.CorruptedError):
+            for i in range(2000):
+                cache.get(f"k{i}")
+        return path, cache
+
+    def test_a_repair_that_had_to_give_up_is_tried_again(self):
+        path, cache = self.damaged_while_open(timeout=0.2)
+        blocker = _python("import sqlite3, sys; db = sqlite3.connect(sys.argv[1], isolation_level=None);"
+                          "db.execute('BEGIN IMMEDIATE'); print('ready', flush=True); sys.stdin.readline()",
+                          path + "/sciqlop-cache.db", stdin=subprocess.PIPE)
+        with blocker:
+            self.assertEqual(blocker.stdout.readline().strip(), "ready")
+            with self.assertRaises(pysciqlop_cache.Timeout):
+                cache.get("k0")
+            blocker.stdin.close()
+        self.check_works(cache)
+
+    def test_closing_a_damaged_cache_does_not_empty_it(self):
+        path, cache = self.damaged_while_open()
+        cache.close()
+        self.assertIn(b"\xff" * 200, (Path(path) / "sciqlop-cache.db").read_bytes())
 
     def test_only_its_own_value_files_are_removed(self):
         path = Path(self.damaged(Cache, lambda db: None))
@@ -582,7 +611,7 @@ if sys.argv[2] == "FanoutCache":
         def probe(key):
             try: cache.set(key, 0); found.append(None)
             except Timeout: found.append(key)
-        # simplify: finds a key of the same shard, the one that has to wait
+        # a key of the other shard: the one that doesn't wait
         for key in keys[1:]:
             found.clear()
             t = threading.Thread(target=probe, args=(key,)); t.start(); t.join()
