@@ -536,24 +536,29 @@ os.register_at_fork(before=hook)
     def test_fork_waits_for_a_store_being_opened(self):
         # The child would get a copy of SQLite in the middle of an operation.
         self.open().close()
-        self.start(_OUTDATED_AND_LOCKED, 1.5)
-        self.run_script("""
+        self.run_script(f"""
+import subprocess
+holder = subprocess.Popen([sys.executable, "-c", {_OUTDATED_AND_LOCKED!r}, path, "1.5"],
+                          stdout=subprocess.PIPE)
+holder.stdout.readline()
+locked = time.monotonic()
 thread = threading.Thread(target=Cache, args=(path,))
 thread.start()
-time.sleep(0.3)
-begin = time.monotonic()
+time.sleep(0.5)
 pid = os.fork()
 if pid == 0:
     os._exit(0)
-assert time.monotonic() - begin > 0.2, "the fork did not wait"
+waited = time.monotonic() - locked
+assert waited > 1.4, f"the store was still locked after {{waited}} s"
 assert os.waitpid(pid, 0)[1] == 0
 thread.join()
+holder.wait()
 """)
 
     def test_child_that_cannot_reopen_a_store_goes_on(self):
         self.run_script("""
 store = Cache(path + "/store")
-shutil.rmtree(path + "/store")
+os.rename(path + "/store", path + "/moved")  # in one step: the background thread may add a file
 open(path + "/store", "w").close()
 pid = os.fork()
 if pid == 0:
