@@ -94,9 +94,17 @@ struct busy_error : std::runtime_error
     using std::runtime_error::runtime_error;
 };
 
+// The file is damaged, or is no SQLite database: trying again won't help.
+struct corrupted_error : std::runtime_error
+{
+    using std::runtime_error::runtime_error;
+};
+
 [[noreturn]] inline void throw_sqlite_error(int rc, const std::string& msg)
 {
     const int primary = rc & 0xff;
+    if (primary == SQLITE_CORRUPT || primary == SQLITE_NOTADB)
+        throw corrupted_error(msg);
     if (primary == SQLITE_BUSY || primary == SQLITE_LOCKED)
         throw busy_error(msg);
     throw std::runtime_error(msg);
@@ -262,12 +270,13 @@ public:
     {
         PROFILE_HERE;
         finalize();
-        if (sqlite3_prepare_v2(db, source_sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        if (const int rc = sqlite3_prepare_v2(db, source_sql.c_str(), -1, &stmt, nullptr);
+            rc != SQLITE_OK)
         {
             auto msg = std::string("Failed to prepare SQL statement: ")
                 + sqlite3_errmsg(db);
             stmt = nullptr;
-            throw std::runtime_error(msg);
+            throw_sqlite_error(rc, msg);
         }
         return true;
     }

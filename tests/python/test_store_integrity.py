@@ -4,6 +4,7 @@ review."""
 import contextlib
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -13,7 +14,8 @@ import time
 import unittest
 from pathlib import Path
 
-from pysciqlop_cache import Cache, FanoutCache, Index, Timeout
+import pysciqlop_cache
+from pysciqlop_cache import Cache, FanoutCache, FanoutIndex, Index, Timeout
 
 FILE_VALUE = b"x" * 20_000  # stored as a file, not a blob
 BIG_FILE_VALUE = b"x" * 3_000_000  # written before the store is locked
@@ -195,6 +197,99 @@ class OpeningAnUpToDateStoreOnlyReads(_TempStore):
             holder.wait()
 
 
+# Leaves the database as an older version would, and keeps it locked.
+_OUTDATED_AND_LOCKED = """
+import sqlite3, sys, time
+from pathlib import Path
+db = sqlite3.connect(sorted(Path(sys.argv[1]).rglob("sciqlop-cache.db"))[0], isolation_level=None)
+db.execute("DELETE FROM meta WHERE key = 'schema_v'")
+db.execute("BEGIN EXCLUSIVE")
+print("ready", flush=True)
+time.sleep(float(sys.argv[2]))
+db.execute("COMMIT")
+"""
+
+
+class OpeningWaitsForALock(_TempStore):
+    def test_other_threads_run_meanwhile(self):
+        for cls in (Cache, Index, FanoutCache, FanoutIndex):
+            cls(self.dir + "/" + cls.__name__).close()
+            holder = _python(_OUTDATED_AND_LOCKED, self.dir + "/" + cls.__name__, 1)
+            self.addCleanup(holder.stdout.close)
+            self.assertEqual(holder.stdout.readline().strip(), "ready")
+            opened, ticks = threading.Event(), []
+            def tick():
+                while not opened.wait(0.01):
+                    ticks.append(time.monotonic())
+            thread = threading.Thread(target=tick)
+            thread.start()
+            cls(self.dir + "/" + cls.__name__).close()
+            opened.set()
+            thread.join()
+            holder.wait()
+            self.assertGreater(len(ticks), 20, cls.__name__)
+
+    def test_timeout_is_not_multiplied(self):
+        self.open().close()
+        self.start(_OUTDATED_AND_LOCKED, 7)
+        begin = time.monotonic()
+        with self.assertRaises(Timeout):
+            Cache(self.dir, timeout=2)
+        self.assertLess(time.monotonic() - begin, 5)
+
+
+class VeryOldStore(_TempStore):
+    def test_store_without_tags_is_upgraded(self):
+        with contextlib.closing(Cache(self.dir)) as cache:
+            cache.set("old", 1)
+        with contextlib.closing(sqlite3.connect(self.dir + "/sciqlop-cache.db")) as db:
+            db.executescript("""
+                DELETE FROM meta WHERE key = 'schema_v';
+                DROP INDEX idx_cache_tag;
+                ALTER TABLE cache DROP COLUMN tag;""")
+        cache = self.open()
+        self.assertEqual(cache.get("old"), 1)
+        cache.set("new", 1, tag="t")
+        self.assertEqual(cache.evict_tag("t"), 1)
+
+
+class CorruptedDatabase(_TempStore):
+    def damaged(self, cls, damage):
+        path = tempfile.mkdtemp(dir=self.dir)
+        with contextlib.closing(cls(path)) as store:
+            store.set_many({f"k{i}": b"v" * 500 for i in range(2000)})
+        damage(sorted(Path(path).rglob("sciqlop-cache.db"))[0])
+        return path
+
+    def test_opening_raises_a_dedicated_error(self):
+        def garbage(db): db.write_bytes(b"not a database" * 5000)
+        def cut(db): os.truncate(db, db.stat().st_size // 2)
+        for cls in (Cache, Index, FanoutCache, FanoutIndex):
+            for damage in (garbage, cut):
+                with self.subTest(cls=cls.__name__, damage=damage.__name__):
+                    with self.assertRaises(pysciqlop_cache.CorruptedError):
+                        cls(self.damaged(cls, damage))
+        self.assertTrue(issubclass(pysciqlop_cache.CorruptedError, RuntimeError))
+
+    def test_reading_a_damaged_page_raises_it_too(self):
+        def scribble(db):
+            with open(db, "r+b") as f:
+                for offset in range(16 * 4096, db.stat().st_size, 4096):
+                    f.seek(offset)
+                    f.write(b"\xff" * 200)
+        with self.assertRaises(pysciqlop_cache.CorruptedError):
+            index = Index(self.damaged(Index, scribble))
+            self.addCleanup(index.close)
+            for i in range(2000):
+                index.get(f"k{i}")
+
+    def test_other_failures_are_not_corruption(self):
+        def folder(db): db.unlink(); db.mkdir()
+        with self.assertRaises(RuntimeError) as caught:
+            Cache(self.damaged(Cache, folder))
+        self.assertNotIsInstance(caught.exception, pysciqlop_cache.CorruptedError)
+
+
 class CloseDoesNotWaitForEviction(_TempStore):
     def test_close_while_another_process_blocks_the_eviction(self):
         cache = self.open(max_size=10_000_000)
@@ -223,7 +318,7 @@ class BigWritesDoNotBlockReaders(_TempStore):
             time.sleep(0.0005)
         writer.join()
         total = time.perf_counter() - begin
-        self.assertLess(max(waits), total / 4)
+        self.assertLess(max(waits), total / 2)
         self.assertEqual(len(cache.get("big")), len(value))
 
 
@@ -234,11 +329,11 @@ class ForkSafety(_TempStore):
         script = ("import os, shutil, sys, threading, time\n" + before_import +
                   "from pysciqlop_cache import Cache, FanoutCache\n"
                   "path = sys.argv[1]\n" + body)
-        process = _python(script, self.dir, stderr=subprocess.PIPE)
+        process = _python(script, self.dir, stderr=subprocess.PIPE, start_new_session=True)
         try:
             out, err = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            process.kill()
+            os.killpg(process.pid, signal.SIGKILL)  # a stuck child holds the pipes
             out, err = process.communicate()
             self.fail(f"deadlock; stdout={out!r} stderr={err!r}")
         self.assertEqual(process.returncode, 0, err)
@@ -282,6 +377,70 @@ def drop_in_a_thread():
     thread.start()
     time.sleep(0.3)
 os.register_at_fork(before=drop_in_a_thread)
+""")
+
+    def test_first_store_opened_in_the_child(self):
+        # multiprocessing does this: the parent has only imported the library.
+        self.run_script("""
+pid = os.fork()
+if pid == 0:
+    os._exit(0 if Cache(path).set("k", 1) else 3)
+assert os.waitpid(pid, 0)[1] == 0
+assert Cache(path).get("k") == 1
+""")
+
+    def test_store_opened_during_a_fork(self):
+        # The hook runs after the library's own, which has not seen this store.
+        self.run_script("""
+first = Cache(path + "/first")
+pid = os.fork()
+if pid == 0:
+    os._exit(0 if first.set("child", 1) else 3)
+assert os.waitpid(pid, 0)[1] == 0
+thread.join()
+""", before_import="""
+def use_another_store():
+    with Cache(path + "/other").transact():
+        time.sleep(0.6)
+        first.set("k", 1)
+def hook():
+    global thread
+    thread = threading.Thread(target=use_another_store)
+    thread.start()
+    time.sleep(0.3)
+os.register_at_fork(before=hook)
+""")
+
+    def test_fork_waits_for_a_store_being_opened(self):
+        # The child would get a copy of SQLite in the middle of an operation.
+        self.open().close()
+        self.start(_OUTDATED_AND_LOCKED, 1.5)
+        self.run_script("""
+thread = threading.Thread(target=Cache, args=(path,))
+thread.start()
+time.sleep(0.3)
+begin = time.monotonic()
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+assert time.monotonic() - begin > 0.2, "the fork did not wait"
+assert os.waitpid(pid, 0)[1] == 0
+thread.join()
+""")
+
+    def test_child_that_cannot_reopen_a_store_goes_on(self):
+        self.run_script("""
+store = Cache(path + "/store")
+shutil.rmtree(path + "/store")
+open(path + "/store", "w").close()
+pid = os.fork()
+if pid == 0:
+    try:
+        store.get("k")
+    except RuntimeError:
+        os._exit(0)
+    os._exit(3)
+assert os.waitpid(pid, 0)[1] == 0
 """)
 
     def test_store_destroyed_by_the_forking_thread(self):

@@ -91,6 +91,10 @@ Constructors
     :class:`pysciqlop_cache.Timeout` (a :class:`RuntimeError`) is raised when the database
     stays locked longer than ``timeout``.
 
+``sqlite3.DatabaseError``
+    A damaged database raises :class:`pysciqlop_cache.CorruptedError` (a
+    :class:`RuntimeError`).
+
 What differs
 ============
 

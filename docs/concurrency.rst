@@ -61,10 +61,14 @@ processes.
 Forked processes work too, including long-lived worker pools that inherit an open cache:
 each store detects the fork and reopens its database connection in the child. A cache
 opened before ``fork()`` is safe to use on both sides. ``os.fork()`` waits for the
-transactions other threads have open.
+transactions other threads have open, and for stores they are opening.
 
 If a writer holds the database longer than ``timeout`` (600 s by default), the waiting
 call raises :class:`pysciqlop_cache.Timeout`.
+
+A damaged database, or a file that is no database at all, raises
+:class:`pysciqlop_cache.CorruptedError`, when the store is opened or later. Waiting or
+trying again won't help. Deleting the folder is only safe if no other process uses it.
 
 Transactions
 ============

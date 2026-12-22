@@ -481,8 +481,7 @@ NB_MODULE(_pysciqlop_cache, m)
     };
     m.def("_quiesce_for_fork", &quiesce_for_fork, nb::call_guard<nb::gil_scoped_release>(),
           "Lock every open store, waiting for running transactions without the GIL.");
-    m.def("_resume_after_fork", &resume_after_fork, "in_child"_a,
-          "Undo _quiesce_for_fork() on either side of the fork.");
+    m.def("_resume_after_fork", &resume_after_fork, "Undo _quiesce_for_fork() in the parent.");
 
     bind_key_cursor<Cache::KeyCursor>(m, "CacheKeyCursor");
     bind_key_cursor<Index::KeyCursor>(m, "IndexKeyCursor");
@@ -543,6 +542,7 @@ NB_MODULE(_pysciqlop_cache, m)
              nb::call_guard<nb::gil_scoped_release>());
 
     nb::exception<busy_error>(m, "Timeout", PyExc_RuntimeError);
+    nb::exception<corrupted_error>(m, "CorruptedError", PyExc_RuntimeError);
 
     // nanobind maps std::system_error to RuntimeError; OSError(errno, msg)
     // keeps the errno and lets Python pick the subclass (PermissionError...).
@@ -565,7 +565,10 @@ NB_MODULE(_pysciqlop_cache, m)
         .def(
             "__init__",
             [](Cache* self, const std::string& cache_path, size_t max_size, double timeout)
-            { new (self) Cache(cache_path, max_size, _timeout_ms(timeout)); },
+            {
+                nb::gil_scoped_release release;
+                new (self) Cache(cache_path, max_size, _timeout_ms(timeout));
+            },
             "cache_path"_a = ".cache/", "max_size"_a = 0, "timeout"_a = 600.0)
         .def("count", &Cache::count, doc::count, nb::call_guard<nb::gil_scoped_release>())
         .def("__len__", &Cache::count, nb::call_guard<nb::gil_scoped_release>())
@@ -638,7 +641,8 @@ NB_MODULE(_pysciqlop_cache, m)
              nb::call_guard<nb::gil_scoped_release>());
 
     nb::class_<Index>(m, "Index")
-        .def(nb::init<const std::string&>(), "path"_a = ".index/")
+        .def(nb::init<const std::string&>(), "path"_a = ".index/",
+             nb::call_guard<nb::gil_scoped_release>())
         .def("count", &Index::count, doc::count, nb::call_guard<nb::gil_scoped_release>())
         .def("__len__", &Index::count, nb::call_guard<nb::gil_scoped_release>())
         .def("set", _simple_set_item<Index>, nb::arg("key"), nb::arg("value"))
@@ -688,6 +692,7 @@ NB_MODULE(_pysciqlop_cache, m)
             [](FanoutCache* self, const std::string& cache_path, std::size_t shard_count,
                std::size_t max_size, double timeout)
             {
+                nb::gil_scoped_release release;
                 new (self) FanoutCache(cache_path, shard_count, max_size,
                                        _timeout_ms(timeout));
             },
@@ -766,7 +771,8 @@ NB_MODULE(_pysciqlop_cache, m)
 
     nb::class_<FanoutIndex>(m, "FanoutIndex")
         .def(nb::init<const std::string&, std::size_t>(),
-             "path"_a = ".index/", "shard_count"_a = 8)
+             "path"_a = ".index/", "shard_count"_a = 8,
+             nb::call_guard<nb::gil_scoped_release>())
         .def("count", &FanoutIndex::count, doc::count, nb::call_guard<nb::gil_scoped_release>())
         .def("__len__", &FanoutIndex::count, nb::call_guard<nb::gil_scoped_release>())
         .def("set", _simple_set_item<FanoutIndex>, nb::arg("key"), nb::arg("value"))

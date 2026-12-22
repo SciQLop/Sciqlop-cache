@@ -1,4 +1,4 @@
-from ._pysciqlop_cache import Cache as _Cache, Index as _Index, FanoutCache as _FanoutCache, FanoutIndex as _FanoutIndex, Timeout, _quiesce_for_fork, _resume_after_fork, _with_shared_strings
+from ._pysciqlop_cache import Cache as _Cache, Index as _Index, FanoutCache as _FanoutCache, FanoutIndex as _FanoutIndex, CorruptedError, Timeout, _quiesce_for_fork, _resume_after_fork, _with_shared_strings
 import atexit
 import base64
 import binascii
@@ -93,7 +93,7 @@ _IGNORED_SETTINGS = frozenset({
 
 __all__ = [
     "Cache", "Index", "FanoutCache", "FanoutIndex", "Lock", "Serializer",
-    "PickleSerializer", "PickleOOBSerializer", "MsgspecSerializer", "Timeout",
+    "PickleSerializer", "PickleOOBSerializer", "MsgspecSerializer", "CorruptedError", "Timeout",
 ]
 
 # Keys that aren't str/int/float/bytes are pickled. A store whose serializer avoids
@@ -338,8 +338,7 @@ if hasattr(os, "register_at_fork"):
     # os.fork() holds the GIL while the C++ fork handlers wait for each store; a
     # thread inside a transact() needs the GIL to finish. This wait releases it.
     os.register_at_fork(before=_quiesce_for_fork,
-                        after_in_parent=functools.partial(_resume_after_fork, False),
-                        after_in_child=functools.partial(_resume_after_fork, True))
+                        after_in_parent=_resume_after_fork)
 
 
 def _reject_disk(disk):
