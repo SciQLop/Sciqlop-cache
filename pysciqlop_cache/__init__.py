@@ -204,25 +204,36 @@ def _incr(store, key, delta, default):
     return value + delta
 
 
+# Another thread or process can remove a key between two steps of an operation,
+# which then starts again. A value whose file can't be opened (permissions, no file
+# descriptor left) looks the same but stays, hence a limit.
+_MAX_TRIES = 20
+
+
 def _edge_item(index, take, last):
     """The first or last item, read with ``take`` (get or pop of the C++ store)."""
+    missed = []
     while True:
         raw = index._edge_key(last)
         if raw is None:
             raise KeyError("empty")
         value = take(raw)
-        if value is not None:  # else another thread or process removed it meanwhile
+        if value is not None:
             return _decode_keys(index, [raw])[0], index._serializer.loads(value.memoryview())
+        missed.append(raw)
+        if missed.count(raw) == _MAX_TRIES:
+            raise KeyError(_decode_keys(index, [raw])[0])
 
 
 def _setdefault(index, key, default=None):
     """The value of ``key``, stored as ``default`` first if it is missing."""
-    while True:
+    for _ in range(_MAX_TRIES):
         value = index.get(key, _MISSING)
         if value is not _MISSING:
             return value
         if index.add(key, default):
             return default
+    raise KeyError(key)
 
 
 def _meta_result(serializer, found, default, expire_time, tag):

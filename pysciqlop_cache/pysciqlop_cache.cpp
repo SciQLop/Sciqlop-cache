@@ -1,6 +1,9 @@
 #include "sciqlop_cache/sciqlop_cache.hpp"
 #include "buffer_codecs.hpp"
 
+#include <functional>
+#include <compare>
+#include <algorithm>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/chrono.h>
@@ -287,24 +290,48 @@ static bool _is_text(nb::handle obj)
     return PyUnicode_CheckExact(obj.ptr()) || PyBytes_CheckExact(obj.ptr());
 }
 
-// True when no string has an equal twin and no tuple appears twice. Gives up
-// (false) past a few items: comparing each to all others would get slow.
-static bool _strings_already_shared(nb::handle obj, std::vector<nb::handle>& seen)
+// RecursionError on a very deep tuple, as from pickle, not a stack overflow.
+struct RecursionGuard
 {
-    const bool tuple = PyTuple_CheckExact(obj.ptr()) && PyTuple_GET_SIZE(obj.ptr()) > 0;
-    if (!tuple && !_is_text(obj))
-        return true;
-    for (nb::handle known : seen)
-        if (known.is(obj) ? tuple
-                          : !tuple && Py_TYPE(known.ptr()) == Py_TYPE(obj.ptr()) && known.equal(obj))
-            return false;
-    seen.push_back(obj);
-    if (!tuple)
-        return true;
+    RecursionGuard()
+    {
+        if (Py_EnterRecursiveCall(" while encoding a key"))
+            nb::raise_python_error();
+    }
+    ~RecursionGuard() { Py_LeaveRecursiveCall(); }
+    RecursionGuard(const RecursionGuard&) = delete;
+};
+
+struct KeyPart
+{
+    Py_hash_t hash;
+    PyObject* object;
+    auto operator<=>(const KeyPart&) const = default;
+};
+
+static void _collect_key_parts(nb::handle obj, std::vector<KeyPart>& parts)
+{
+    if (_is_text(obj))
+        return parts.push_back({ PyObject_Hash(obj.ptr()), obj.ptr() });
+    if (!PyTuple_CheckExact(obj.ptr()) || PyTuple_GET_SIZE(obj.ptr()) == 0)
+        return;
+    RecursionGuard guard;
+    parts.push_back({ reinterpret_cast<Py_hash_t>(obj.ptr()), obj.ptr() });
     for (nb::handle item : nb::borrow<nb::tuple>(obj))
-        if (seen.size() > 16 || !_strings_already_shared(item, seen))
-            return false;
-    return true;
+        _collect_key_parts(item, parts);
+}
+
+// True when no string has an equal twin and no tuple appears twice. Compares
+// hashes: a collision only costs a needless rebuild.
+static bool _strings_already_shared(nb::handle obj)
+{
+    std::vector<KeyPart> parts;
+    parts.reserve(32);
+    _collect_key_parts(obj, parts);
+    std::sort(parts.begin(), parts.end());
+    return std::adjacent_find(parts.begin(), parts.end(), [](const KeyPart& a, const KeyPart& b) {
+        return a.hash == b.hash && (a.object != b.object || PyTuple_CheckExact(a.object));
+    }) == parts.end();
 }
 
 static nb::object _share_strings(nb::handle obj, nb::dict& seen)
@@ -317,10 +344,7 @@ static nb::object _share_strings(nb::handle obj, nb::dict& seen)
     }
     if (!PyTuple_CheckExact(obj.ptr()))
         return nb::borrow(obj);
-    // RecursionError on a very deep tuple, as from pickle, not a stack overflow.
-    if (Py_EnterRecursiveCall(" while encoding a key"))
-        nb::raise_python_error();
-    struct Leave { ~Leave() { Py_LeaveRecursiveCall(); } } leave;
+    RecursionGuard guard;
     nb::list items;
     for (nb::handle item : nb::borrow<nb::tuple>(obj))
         items.append(_share_strings(item, seen));
@@ -334,9 +358,7 @@ static nb::object _share_strings(nb::handle obj, nb::dict& seen)
 // pickles as before. In C++ because every tuple key goes through it.
 static nb::object with_shared_strings(nb::handle obj)
 {
-    std::vector<nb::handle> few;
-    few.reserve(20);
-    if (_strings_already_shared(obj, few))
+    if (_strings_already_shared(obj))
         return nb::borrow(obj);
     nb::dict seen;
     return _share_strings(obj, seen);
@@ -451,6 +473,12 @@ NB_MODULE(_pysciqlop_cache, m)
 
     m.def("_with_shared_strings", &with_shared_strings, "obj"_a,
           "obj with equal strings inside tuples made one object, so equal keys pickle the same.");
+    wait_without_host_lock = [](const std::function<void()>& wait) {
+        if (!Py_IsInitialized() || !PyGILState_Check())
+            return wait();
+        nb::gil_scoped_release release;
+        wait();
+    };
     m.def("_quiesce_for_fork", &quiesce_for_fork, nb::call_guard<nb::gil_scoped_release>(),
           "Lock every open store, waiting for running transactions without the GIL.");
     m.def("_resume_after_fork", &resume_after_fork, "in_child"_a,

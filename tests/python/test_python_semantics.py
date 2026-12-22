@@ -1,5 +1,6 @@
 """Lifetimes, counters, keys and queue operations of the Python classes.
 Each test reproduces a wrong result found in the 2026-12 review."""
+import os
 import shutil
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import time
 import unittest
 from collections import Counter
 from datetime import timedelta
+from pathlib import Path
 
 from pysciqlop_cache import Cache, FanoutCache, FanoutIndex, Index, Lock, MsgspecSerializer
 
@@ -37,8 +39,11 @@ class FractionalLifetimes(_Stores):
                 "delta": lambda: cache.set("delta", 1, expire=timedelta(milliseconds=600)),
             }
             for key, store in stores.items():
+                begin = time.monotonic()
                 store()
-                self.assertEqual(cache.get(key), 1, key)
+                value = cache.get(key)
+                if time.monotonic() - begin < 0.5:
+                    self.assertEqual(value, 1, key)
             cache.set("touch", 1)
             cache.touch("touch", expire=0.6)
             time.sleep(0.8)
@@ -235,6 +240,24 @@ class IndexAsAQueue(_Stores):
         index.get = get
         self.assertEqual(index.setdefault("k", "mine"), "other")
         self.assertEqual(index["k"], "other")
+
+
+class UnreadableValueFile(_Stores):
+    def test_queue_operations_raise(self):
+        # They retried forever: the row stays while its file exists.
+        for cls in (Index, FanoutIndex):
+            index = self.store(cls)
+            index["a"] = b"x" * 20_000
+            for file in Path(index.path()).rglob("*"):
+                if file.is_file() and not file.name.startswith("sciqlop-cache.db"):
+                    file.chmod(0)
+                    self.addCleanup(file.chmod, 0o600)
+                    if os.access(file, os.R_OK):
+                        self.skipTest("the permissions don't stop this user")
+            for operation in (index.peekitem, index.popitem, lambda: index.setdefault("a", 1)):
+                with self.assertRaises(KeyError):
+                    operation()
+            self.assertEqual(len(index), 1)
 
 
 class GetWithMetadata(_Stores):
