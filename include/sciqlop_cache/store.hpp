@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <optional>
 #include <span>
@@ -77,41 +78,15 @@ inline std::unordered_set<_ForkAware*>& _fork_registry()
     return set;
 }
 
-inline void _ensure_atfork_registered()
-{
-#ifndef _WIN32
-    static std::once_flag once;
-    std::call_once(once, [] {
-        pthread_atfork(
-            [] { _fork_registry_mutex().lock();
-                 for (auto* s : _fork_registry()) s->_fork_prepare(); },
-            [] { for (auto* s : _fork_registry()) s->_fork_parent();
-                 _fork_registry_mutex().unlock(); },
-            [] { for (auto* s : _fork_registry()) s->_fork_child();
-                 _fork_registry_mutex().unlock(); });
-    });
-#endif
-}
+// Runs a function that may wait for a store mutex. A host whose threads hold a
+// lock of their own while they use a store (Python's GIL) installs a version that
+// releases it meanwhile: the thread owning the mutex may need it to finish.
+using _WaitWrapper = void (*)(const std::function<void()>&);
+inline _WaitWrapper wait_without_host_lock = [](const std::function<void()>& wait) { wait(); };
 
-inline void _register_fork_aware(_ForkAware* s)
-{
-    _ensure_atfork_registered();
-    std::lock_guard<std::mutex> g(_fork_registry_mutex());
-    _fork_registry().insert(s);
-}
-
-inline void _unregister_fork_aware(_ForkAware* s)
-{
-    std::lock_guard<std::mutex> g(_fork_registry_mutex());
-    _fork_registry().erase(s);
-}
-
-// The prepare handler above blocks on each store mutex. A thread inside a
-// transaction holds one while it runs the caller's code, so when that code needs
-// a lock the forking thread holds (Python's GIL), the fork deadlocks. A host with
-// such a lock calls quiesce_for_fork() first, without holding it: it returns once
-// this thread owns every store mutex (recursive, so the handler then never waits).
-// It keeps no mutex while it waits: a transaction may need a second store.
+// Before a fork, the forking thread takes every store mutex (recursive, so the
+// handlers below then never wait). It keeps none while it waits: a transaction
+// may need a second store.
 inline std::vector<_ForkAware*>& _fork_held()
 {
     thread_local std::vector<_ForkAware*> held;
@@ -143,15 +118,64 @@ inline void quiesce_for_fork()
 }
 
 // Parent side, after the fork. In the child the mutexes are new ones, so only
-// the list is dropped.
+// the list is dropped. A store being destroyed has left the registry but is still
+// there: its destructor waits for the mutex held here.
 inline void resume_after_fork(bool in_child)
 {
-    std::lock_guard<std::mutex> g(_fork_registry_mutex());
     if (!in_child)
         for (auto* store : _fork_held())
-            if (_fork_registry().contains(store))
-                store->_fork_unlock();
+            store->_fork_unlock();
     _fork_held().clear();
+}
+
+// A host's own hook may have quiesced the stores already. subprocess can fork
+// without running Python's hooks, hence this second chance.
+inline bool& _quiesced_by_handler()
+{
+    thread_local bool by_handler = false;
+    return by_handler;
+}
+
+inline void _before_fork()
+{
+    _quiesced_by_handler() = _fork_held().empty();
+    if (_quiesced_by_handler() && !_try_quiesce_for_fork())
+        wait_without_host_lock(quiesce_for_fork);
+    _fork_registry_mutex().lock();
+    for (auto* s : _fork_registry())
+        s->_fork_prepare();
+}
+
+inline void _after_fork(bool in_child)
+{
+    for (auto* s : _fork_registry())
+        in_child ? s->_fork_child() : s->_fork_parent();
+    _fork_registry_mutex().unlock();
+    if (_quiesced_by_handler())
+        resume_after_fork(in_child);
+}
+
+inline void _ensure_atfork_registered()
+{
+#ifndef _WIN32
+    static std::once_flag once;
+    std::call_once(once, [] {
+        pthread_atfork(_before_fork, [] { _after_fork(false); }, [] { _after_fork(true); });
+    });
+#endif
+}
+
+inline void _register_fork_aware(_ForkAware* s)
+{
+    _ensure_atfork_registered();
+    std::lock_guard<std::mutex> g(_fork_registry_mutex());
+    _fork_registry().insert(s);
+}
+
+inline void _unregister_fork_aware(_ForkAware* s)
+{
+    std::lock_guard<std::mutex> g(_fork_registry_mutex());
+    _fork_registry().erase(s);
 }
 
 template <typename Storage, typename... Policies>
@@ -604,6 +628,15 @@ class _Store : private Policies..., private _ForkAware
         _checkpoint_thread = std::thread(&_Store::_checkpoint_loop, this);
     }
 
+    // An exception must not leave a fork handler: it would end the process. The
+    // usual cause, a thread limit, is also why a fork() fails.
+    // simplify: the store then runs without background work (eviction, trash) until
+    // the next fork or reopening; upgrade: retry from the write path.
+    void _restart_checkpoint_thread() noexcept
+    {
+        try { _start_checkpoint_thread(); } catch (const std::system_error&) {}
+    }
+
     // prepare: stop the checkpoint thread (it closes its own connection) and
     // take _mtx, so at fork the forking thread is the only one running and no
     // background lock — store, libc malloc, or WAL — is held by a vanished
@@ -621,7 +654,7 @@ class _Store : private Policies..., private _ForkAware
         const bool open = _db.opened();
         _mtx.unlock();
         if (open)
-            _start_checkpoint_thread();
+            _restart_checkpoint_thread();
     }
 
     // A free mutex may still be missed while other threads use the store, so
@@ -663,7 +696,7 @@ class _Store : private Policies..., private _ForkAware
         _finalize_statements();
         _db.close();
         _init_db();
-        _start_checkpoint_thread();
+        _restart_checkpoint_thread();
     }
 
     // --- Background checkpoint / eviction ---
@@ -1473,6 +1506,10 @@ public:
         _checkpoint_cv.notify_one();
         if (_checkpoint_thread.joinable())
             _checkpoint_thread.join();
+        // A forking thread may own the mutex until its fork is done.
+        if (!_mtx.try_lock())
+            wait_without_host_lock([this] { _mtx.lock(); });
+        std::lock_guard<std::recursive_mutex> g(_mtx, std::adopt_lock);
         try { close(); } catch (...) {}
     }
 
@@ -2070,7 +2107,7 @@ public:
     inline void set_meta(const std::string& key, const std::string& value)
     {
         if (key == "size" || key == "count" || key == "counters_v" || key == "file_size"
-            || key == "schema_v")
+            || key == "schema_v" || key == "fanout_shard_count")
             throw std::runtime_error("set_meta: reserved key");
         db()->exec(SET_META_STMT, key, value);
     }

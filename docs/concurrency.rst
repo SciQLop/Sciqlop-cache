@@ -96,7 +96,7 @@ helper that uses a transaction can be called from inside another one. A rollback
 outer block undoes the inner one too.
 
 Keep transactions short: while one is open, other writers wait. Outside a transaction,
-values of 1 MB and more are written to disk before the store is locked, so storing one
+values of 1 MiB and more are written to disk before the store is locked, so storing one
 doesn't make the others wait for the disk.
 
 Locks

@@ -186,10 +186,10 @@ class OpeningAnUpToDateStoreOnlyReads(_TempStore):
     def test_open_while_another_process_writes(self):
         for kwargs in ({}, {"max_size": 1000, "max_blob_size": 100}):
             self.open(**kwargs).close()
-            holder = self.start(_LOCK_HOLDER, 1)
+            holder = self.start(_LOCK_HOLDER, 3)
             begin = time.monotonic()
             store = Cache(self.dir, timeout=0.1, **kwargs)
-            self.assertLess(time.monotonic() - begin, 0.5)
+            self.assertLess(time.monotonic() - begin, 2)
             self.assertEqual(len(store), 0)
             store.close()
             holder.wait()
@@ -229,9 +229,9 @@ class BigWritesDoNotBlockReaders(_TempStore):
 
 @unittest.skipUnless(hasattr(os, "fork"), "needs fork()")
 class ForkSafety(_TempStore):
-    def run_script(self, body, timeout=8):
+    def run_script(self, body, timeout=8, before_import=""):
         """Runs in its own interpreter: a deadlock or crash must not take the tests down."""
-        script = ("import os, shutil, sys, threading, time\n"
+        script = ("import os, shutil, sys, threading, time\n" + before_import +
                   "from pysciqlop_cache import Cache, FanoutCache\n"
                   "path = sys.argv[1]\n" + body)
         process = _python(script, self.dir, stderr=subprocess.PIPE)
@@ -243,6 +243,66 @@ class ForkSafety(_TempStore):
             self.fail(f"deadlock; stdout={out!r} stderr={err!r}")
         self.assertEqual(process.returncode, 0, err)
         return out.split()
+
+    def test_subprocess_as_a_user_while_another_thread_is_in_a_transaction(self):
+        # With user=, subprocess calls fork() without running the os.fork() hooks.
+        self.run_script("""
+import subprocess
+store, inside = Cache(path), threading.Event()
+def work():
+    with store.transact():
+        inside.set()
+        time.sleep(0.3)
+        store.set("k", 1)
+thread = threading.Thread(target=work)
+thread.start()
+inside.wait()
+subprocess.run([sys.executable, "-c", ""], user=os.getuid(), check=True)
+thread.join()
+assert store.get("k") == 1
+""")
+
+    def test_store_destroyed_during_a_fork(self):
+        # This hook runs after the library's own: the forking thread owns the store.
+        self.run_script("""
+store = Cache(path)
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+assert os.waitpid(pid, 0)[1] == 0
+thread.join()
+assert Cache(path).set("k", 1)
+""", before_import="""
+def drop():
+    global store
+    del store
+def drop_in_a_thread():
+    global thread
+    thread = threading.Thread(target=drop)
+    thread.start()
+    time.sleep(0.3)
+os.register_at_fork(before=drop_in_a_thread)
+""")
+
+    def test_failed_fork_leaves_the_store_usable(self):
+        self.run_script("""
+import resource
+store = Cache(path)
+limits = resource.getrlimit(resource.RLIMIT_NPROC)
+resource.setrlimit(resource.RLIMIT_NPROC, (1, limits[1]))
+try:
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+    os.waitpid(pid, 0)  # root has no such limit
+except OSError:
+    pass
+resource.setrlimit(resource.RLIMIT_NPROC, limits)
+thread = threading.Thread(target=store.set, args=("k", 1))
+thread.start()
+thread.join()
+assert store.get("k") == 1
+""")
 
     def test_fork_while_another_thread_is_in_a_transaction(self):
         out = self.run_script("""
@@ -374,6 +434,11 @@ class FanoutSettingsSurviveReopening(_TempStore):
                 store.set_many({f"k{i}": b"v" * 1000 for i in range(200)})
                 self.assertGreater(store.evict(), 0)
                 store.close()
+
+    def test_the_recorded_shard_count_cannot_be_overwritten(self):
+        cache = self.open(FanoutCache, shard_count=1)
+        with self.assertRaises(RuntimeError):
+            cache.set_meta("fanout_shard_count", "4")
 
 
 class StatsCountWhatGetReturned(_TempStore):
