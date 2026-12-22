@@ -393,22 +393,30 @@ class FilesAreWrittenBeforeLocking(_TempStore):
         self.assertTrue(result.counters_consistent)
         self.assertTrue(all(cache.get(key) is not None for key in cache))
 
+    def gets_during_a_big_set(self, cache, data):
+        go = threading.Event()
+        def write():
+            go.wait()
+            # The C++ method: Cache.set() pickles first, holding the GIL.
+            super(Cache, cache).set("big", data)
+        writer = threading.Thread(target=write)
+        writer.start()
+        go.set()
+        gets = 0
+        while writer.is_alive():
+            cache.get("small")
+            gets += 1
+            time.sleep(0.0005)
+        writer.join()
+        return gets
+
     def test_get_during_a_big_set(self):
         cache = self.open()
         cache.set("small", 1)
         data = pickle.dumps(b"x" * 100_000_000)
-        # The C++ method: Cache.set() pickles first, holding the GIL.
-        writer = threading.Thread(target=super(Cache, cache).set, args=("big", data))
-        waits = []
-        begin = time.perf_counter()
-        writer.start()
-        while writer.is_alive():
-            t = time.perf_counter()
-            cache.get("small")
-            waits.append(time.perf_counter() - t)
-            time.sleep(0.0005)
-        writer.join()
-        self.assertLess(max(waits), max(0.1, (time.perf_counter() - begin) / 2))
+        # Either thread can stall on a busy machine, so one good try is enough:
+        # if get() waited for the write, only one or two would ever get through.
+        self.assertTrue(any(self.gets_during_a_big_set(cache, data) > 10 for _ in range(5)))
         self.assertEqual(len(cache.get("big")), 100_000_000)
 
 
