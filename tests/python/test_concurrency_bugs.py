@@ -246,6 +246,11 @@ OPS = {
     "items": lambda s: list(s.items()),
     "peekitem": lambda s: s.peekitem(),
     "clear": lambda s: s.clear(),
+    "edge_key": lambda s: s._edge_key(True),
+    "txn_serial": lambda s: s._txn_serial("encoded_keys"),
+    "get_with_meta": lambda s: s._get_with_meta("k"),
+    "pop_with_meta": lambda s: s._pop_with_meta("k"),
+    "overwrite_value": lambda s: s._overwrite_value("k", b"w"),
     # The C++ base binding directly: the chunked value path (pickle-oob).
     "set_chunks": lambda s: type(s).__mro__[1].set(s, "c", [b"h", b"b" * 20000]),
     "add_chunks": lambda s: type(s).__mro__[1].add(s, "c2", (b"h", memoryview(b"b" * 20000))),

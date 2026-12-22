@@ -1,0 +1,399 @@
+"""Values must survive maintenance (check, clear), rollbacks, other processes
+and fork(). Each test reproduces a loss, a hang or a leak found in the 2026-12
+review."""
+import contextlib
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from pysciqlop_cache import Cache, FanoutCache, Index, Timeout
+
+FILE_VALUE = b"x" * 20_000  # stored as a file, not a blob
+BIG_FILE_VALUE = b"x" * 3_000_000  # written before the store is locked
+
+
+def _python(code, *args, **kwargs):
+    # Not from the repository root: its pysciqlop_cache/ has no compiled module.
+    env = dict(os.environ, PYTHONWARNINGS="ignore")
+    return subprocess.Popen([sys.executable, "-c", code, *map(str, args)],
+                            stdout=subprocess.PIPE, text=True, env=env,
+                            cwd=tempfile.gettempdir(), **kwargs)
+
+
+_WRITER = """
+import sys, time
+from pysciqlop_cache import Cache
+cache, size = Cache(sys.argv[1]), int(sys.argv[2])
+end, i = time.time() + float(sys.argv[3]), 0
+print("ready", flush=True)
+while time.time() < end:
+    cache.set(f"k{i}", b"x" * size)
+    i += 1
+    time.sleep(0.001)
+print(i)
+"""
+
+_LOCK_HOLDER = """
+import sys, time
+from pysciqlop_cache import Cache
+cache = Cache(sys.argv[1])
+with cache.transact():
+    print("ready", flush=True)
+    time.sleep(float(sys.argv[2]))
+"""
+
+
+class _TempStore(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+
+    def open(self, cls=Cache, **kwargs):
+        store = cls(self.dir, **kwargs)
+        self.addCleanup(store.close)
+        return store
+
+    def start(self, code, *args):
+        process = _python(code, self.dir, *args)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.assertEqual(process.stdout.readline().strip(), "ready")
+        return process
+
+    def value_files(self):
+        return [p for p in Path(self.dir).rglob("*")
+                if p.is_file() and not p.name.startswith("sciqlop-cache.db")]
+
+
+class CheckFixSparesLiveValues(_TempStore):
+    def _check_while_writing(self, size):
+        cache = self.open()
+        writer = self.start(_WRITER, size, 2.5)
+        reported = 0
+        while writer.poll() is None:
+            reported += cache.check(fix=True).orphaned_files
+        stored = int(writer.stdout.read())
+        lost = [i for i in range(stored) if cache.get(f"k{i}") is None]
+        self.assertGreater(stored, 10)
+        self.assertEqual(lost, [])
+        self.assertEqual(reported, 0, "a file being stored is not an orphan")
+
+    def test_files_stored_by_another_process_meanwhile(self):
+        self._check_while_writing(len(FILE_VALUE))
+
+    def test_big_files_stored_by_another_process_meanwhile(self):
+        self._check_while_writing(len(BIG_FILE_VALUE))
+
+
+class ClearLosesNothingElse(_TempStore):
+    def test_rolled_back_clear_keeps_the_values(self):
+        cache = self.open()
+        cache.set("file", FILE_VALUE)
+        cache.set("blob", 1)
+        with self.assertRaises(ZeroDivisionError):
+            with cache.transact():
+                cache.clear()
+                self.assertEqual(len(cache), 0)
+                1 / 0
+        self.assertEqual(cache.get("file"), FILE_VALUE)
+        self.assertEqual(cache.get("blob"), 1)
+        self.assertTrue(cache.check().ok)
+
+    def test_clear_on_a_locked_store_raises_and_keeps_the_values(self):
+        cache = self.open(timeout=0.1)
+        cache.set("file", FILE_VALUE)
+        holder = self.start(_LOCK_HOLDER, 1)
+        with self.assertRaises(Timeout):
+            cache.clear()
+        holder.wait()
+        self.assertEqual(cache.get("file"), FILE_VALUE)
+
+    def test_values_stored_by_another_process_meanwhile(self):
+        cache = self.open()
+        writer = self.start(_WRITER, len(FILE_VALUE), 2.5)
+        while writer.poll() is None:
+            cache.clear()
+            time.sleep(0.02)
+        self.assertEqual(cache.check().dangling_rows, 0)
+
+    def test_clear_reclaims_the_disk_at_once(self):
+        cache = self.open()
+        for i in range(20):
+            cache.set(i, FILE_VALUE)
+        (Path(self.dir) / "ab").mkdir(exist_ok=True)
+        (Path(self.dir) / "ab" / "stray").write_bytes(b"orphan")
+        cache.clear()
+        self.assertEqual((len(cache), cache.size(), self.value_files()), (0, 0, []))
+        self.assertTrue(cache.check().ok)
+
+
+class RolledBackWritesLeaveNoFile(_TempStore):
+    def test_no_file_left(self):
+        cache = self.open()
+        cache.set("kept", FILE_VALUE)
+        with self.assertRaises(ZeroDivisionError):
+            with cache.transact():
+                cache.set("set", FILE_VALUE)
+                cache.set("set", FILE_VALUE)
+                cache.add("added", FILE_VALUE)
+                cache.set("big", BIG_FILE_VALUE)
+                cache.set_many({"many": FILE_VALUE})
+                cache.set("kept", FILE_VALUE + b"y")
+                1 / 0
+        self.assertEqual(len(self.value_files()), 1)
+        self.assertEqual(cache.get("kept"), FILE_VALUE)
+
+    def test_committed_files_stay(self):
+        cache = self.open()
+        with cache.transact():
+            cache.set("a", FILE_VALUE)
+            with cache.transact():
+                cache.set("b", BIG_FILE_VALUE)
+        self.assertEqual((cache.get("a"), cache.get("b")), (FILE_VALUE, BIG_FILE_VALUE))
+
+    def test_timed_out_big_write_leaves_no_file(self):
+        cache = self.open(timeout=0.1)
+        holder = self.start(_LOCK_HOLDER, 1)
+        with self.assertRaises(Timeout):
+            cache.set("big", BIG_FILE_VALUE)
+        holder.wait()
+        self.assertEqual(self.value_files(), [])
+
+
+class RecencyIsSharedByProcesses(_TempStore):
+    def test_value_read_after_another_process_wrote_many_is_kept(self):
+        cache = self.open(max_size=100_000_000)
+        cache.set("hot", b"h" * 1000)
+        writer = _python("import sys; from pysciqlop_cache import Cache; c = Cache(sys.argv[1])\n"
+                         "for i in range(500): c.set(f'cold{i}', b'c' * 1000)", self.dir)
+        writer.communicate()
+        self.assertEqual(writer.returncode, 0)
+        self.assertEqual(cache.get("hot"), b"h" * 1000)
+        cache.set_max_cache_size(100_000)
+        cache.evict()
+        self.assertLess(len(cache), 150)
+        self.assertIn("hot", cache)
+
+
+class OpeningAnUpToDateStoreOnlyReads(_TempStore):
+    def test_open_while_another_process_writes(self):
+        for kwargs in ({}, {"max_size": 1000, "max_blob_size": 100}):
+            self.open(**kwargs).close()
+            holder = self.start(_LOCK_HOLDER, 1)
+            begin = time.monotonic()
+            store = Cache(self.dir, timeout=0.1, **kwargs)
+            self.assertLess(time.monotonic() - begin, 0.5)
+            self.assertEqual(len(store), 0)
+            store.close()
+            holder.wait()
+
+
+class CloseDoesNotWaitForEviction(_TempStore):
+    def test_close_while_another_process_blocks_the_eviction(self):
+        cache = self.open(max_size=10_000_000)
+        cache.set_many({f"k{i}": b"c" * 1000 for i in range(500)})
+        self.start(_LOCK_HOLDER, 6)
+        cache.set_max_cache_size(10_000)
+        time.sleep(1.5)  # the background thread has started evicting
+        start = time.monotonic()
+        cache.close()
+        self.assertLess(time.monotonic() - start, 2.5)
+
+
+class BigWritesDoNotBlockReaders(_TempStore):
+    def test_get_during_a_big_set(self):
+        cache = self.open()
+        cache.set("small", 1)
+        value = b"x" * 300_000_000
+        writer = threading.Thread(target=cache.set, args=("big", value))
+        waits = []
+        writer.start()
+        begin = time.perf_counter()
+        while writer.is_alive():
+            t = time.perf_counter()
+            cache.get("small")
+            waits.append(time.perf_counter() - t)
+            time.sleep(0.0005)
+        writer.join()
+        total = time.perf_counter() - begin
+        self.assertLess(max(waits), total / 4)
+        self.assertEqual(len(cache.get("big")), len(value))
+
+
+@unittest.skipUnless(hasattr(os, "fork"), "needs fork()")
+class ForkSafety(_TempStore):
+    def run_script(self, body, timeout=8):
+        """Runs in its own interpreter: a deadlock or crash must not take the tests down."""
+        script = ("import os, shutil, sys, threading, time\n"
+                  "from pysciqlop_cache import Cache, FanoutCache\n"
+                  "path = sys.argv[1]\n" + body)
+        process = _python(script, self.dir, stderr=subprocess.PIPE)
+        try:
+            out, err = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            out, err = process.communicate()
+            self.fail(f"deadlock; stdout={out!r} stderr={err!r}")
+        self.assertEqual(process.returncode, 0, err)
+        return out.split()
+
+    def test_fork_while_another_thread_is_in_a_transaction(self):
+        out = self.run_script("""
+stores = [Cache(path + "/a"), Cache(path + "/b"), FanoutCache(path + "/c")]
+entered = threading.Barrier(3)
+def work(first, second):
+    with first.transact():
+        entered.wait()
+        time.sleep(0.2)
+        first.set("k", 1)
+        # Taken while the fork waits: it must hold no store in the meantime.
+        second.set("other", 1)
+def work_fanout():
+    with stores[2].transact("k"):
+        entered.wait()
+        time.sleep(0.1)
+        stores[2].set("k", 1)
+threads = [threading.Thread(target=work, args=(stores[0], stores[1])),
+           threading.Thread(target=work_fanout)]
+for t in threads: t.start()
+entered.wait()
+pid = os.fork()
+if pid == 0:
+    ok = all(s.get("k") == 1 for s in (stores[0], stores[2]))
+    stores[1].set("child", 1)
+    os._exit(0 if ok else 3)
+print(os.waitpid(pid, 0)[1])
+for t in threads: t.join()
+for s in stores: s.set("after", 1)
+print(stores[1].get("child"))
+""")
+        self.assertEqual(out, ["0", "1"])
+
+    def test_fork_inside_a_transaction(self):
+        out = self.run_script("""
+cache = Cache(path)
+with cache.transact():
+    cache.set("a", b"x" * 20000)
+    pid = os.fork()
+if pid == 0:
+    try:
+        cache.set("child", 1)
+        with cache.transact():
+            cache.set("child2", 1)
+    except BaseException as e:
+        print(repr(e), flush=True)
+        os._exit(1)
+    os._exit(0)
+print(os.waitpid(pid, 0)[1])
+print(len(cache.get("a")), cache.get("child"), cache.get("child2"))
+""")
+        self.assertEqual(out, ["0", "20000", "1", "1"])
+
+    def test_child_rolling_back_the_parents_transaction_keeps_its_files(self):
+        out = self.run_script("""
+cache = Cache(path)
+try:
+    with cache.transact():
+        cache.set("a", b"x" * 20000)
+        pid = os.fork()
+        if pid == 0:
+            raise KeyError
+        os.waitpid(pid, 0)
+except KeyError:
+    os._exit(0)
+print(len(cache.get("a")))
+""")
+        self.assertEqual(out, ["20000"])
+
+    def test_closed_store_stays_closed(self):
+        out = self.run_script("""
+cache = Cache(path + "/store")
+cache.close()
+shutil.rmtree(path + "/store")
+time.sleep(0.1)  # a joined thread can still be listed for a moment
+threads = len(os.listdir("/proc/self/task")) if os.path.exists("/proc/self/task") else 0
+pid = os.fork()
+if pid == 0:
+    try:
+        cache.get("k")
+    except RuntimeError as e:
+        os._exit(0 if "closed" in str(e) else 2)
+    os._exit(1)
+print(os.waitpid(pid, 0)[1], os.path.exists(path + "/store"))
+print(threads == 0 or len(os.listdir("/proc/self/task")) == threads)
+""")
+        self.assertEqual(out, ["0", "False", "True"])
+
+
+class FanoutSettingsSurviveReopening(_TempStore):
+    def test_shard_count_of_an_existing_store_wins(self):
+        for created_with in (1, 5):
+            with tempfile.TemporaryDirectory() as path:
+                self.fill(path, created_with)
+                self.check_reopening(path, created_with)
+
+    def test_shard_count_of_a_store_that_did_not_record_it(self):
+        for created_with in (1, 5):
+            with tempfile.TemporaryDirectory() as path:
+                self.fill(path, created_with)
+                for db in Path(path).glob("*/*.db"):
+                    with contextlib.closing(sqlite3.connect(db)) as raw:
+                        raw.execute("DELETE FROM meta WHERE key = 'fanout_shard_count'")
+                        raw.commit()
+                self.check_reopening(path, created_with)
+
+    def fill(self, path, shard_count):
+        store = FanoutCache(path, shard_count=shard_count)
+        store.set_many({f"k{i}": i for i in range(50)})
+        store.close()
+
+    def check_reopening(self, path, shard_count):
+        for requested in ({"shard_count": 3}, {}):
+            reopened = FanoutCache(path, **requested)
+            self.assertEqual(reopened.shard_count(), shard_count)
+            self.assertEqual(len(reopened.get_many([f"k{i}" for i in range(50)])), 50)
+            reopened.close()
+
+    def test_zero_shards_is_refused(self):
+        with self.assertRaises(ValueError):
+            FanoutCache(self.dir, shard_count=0)
+
+    def test_max_size_is_remembered_like_in_a_cache(self):
+        for cls in (Cache, FanoutCache):
+            with tempfile.TemporaryDirectory() as path:
+                cls(path, max_size=12345).close()
+                store = cls(path)
+                self.assertEqual(store.get_meta("max_size"), "12345")
+                store.set_many({f"k{i}": b"v" * 1000 for i in range(200)})
+                self.assertGreater(store.evict(), 0)
+                store.close()
+
+
+class StatsCountWhatGetReturned(_TempStore):
+    def test_missing_file_is_a_miss(self):
+        cache = self.open()
+        cache.set("k", FILE_VALUE)
+        self.value_files()[0].unlink()
+        self.assertIsNone(cache.get("k"))
+        self.assertEqual(cache.stats(), {"hits": 0, "misses": 1})
+
+
+class ClosedStoreIteration(_TempStore):
+    def test_iterating_a_closed_store_says_so(self):
+        for cls in (Cache, FanoutCache, Index):
+            with tempfile.TemporaryDirectory() as path:
+                store = cls(path)
+                store.close()
+                with self.assertRaisesRegex(RuntimeError, "closed store"):
+                    list(store)
+
+
+if __name__ == "__main__":
+    unittest.main()

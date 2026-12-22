@@ -12,6 +12,7 @@
 #include "sciqlop_cache/Profiling.hpp"
 #include <cpp_utils/lifetime/scope_leaving_guards.hpp>
 #include <cpp_utils/types/detectors.hpp>
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -101,6 +102,37 @@ struct busy_error : std::runtime_error
     throw std::runtime_error(msg);
 }
 
+// Seconds since the epoch (ms resolution), from the clock SQLite's own date
+// functions use: on Windows SQLite reads the coarse (~15 ms)
+// GetSystemTimeAsFileTime while std::chrono uses the precise one, so mixing the
+// two would let an expire=0 entry live for a few ms.
+inline double sqlite_unix_now()
+{
+    constexpr sqlite3_int64 unix_epoch_julian_ms = 210866760000000;
+    static sqlite3_vfs* const vfs = sqlite3_vfs_find(nullptr);
+    sqlite3_int64 julian_ms = 0;
+    if (vfs && vfs->iVersion >= 2 && vfs->xCurrentTimeInt64
+        && vfs->xCurrentTimeInt64(vfs, &julian_ms) == SQLITE_OK)
+        return static_cast<double>(julian_ms - unix_epoch_julian_ms) / 1000.0;
+    return std::chrono::duration<double>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+// SQL function unix_now(). Why not unixepoch('now', 'subsec'): it parses its
+// arguments on every execution, +0.12 us per get(). But unixepoch() runs once per
+// statement and this once per row, so statements that scan use unixepoch().
+// Never use it in the schema: other tools open these files.
+inline void register_unix_now(sqlite3* db)
+{
+    const int rc = sqlite3_create_function_v2(
+        db, "unix_now", 0, SQLITE_UTF8, nullptr,
+        [](sqlite3_context* ctx, int, sqlite3_value**)
+        { sqlite3_result_double(ctx, sqlite_unix_now()); },
+        nullptr, nullptr, nullptr);
+    if (rc != SQLITE_OK)
+        throw_sqlite_error(rc, "Failed to register unix_now()");
+}
+
 template <typename rtype>
 auto sql_get(const auto& stmt, int col)
 {
@@ -152,8 +184,9 @@ auto sql_get(const auto& stmt, int col)
     }
     else if constexpr (std::is_same_v<rtype, std::optional<std::string>>)
     {
-        const char* v = reinterpret_cast<const char*>(sqlite3_column_text(stmt, col));
-        return v ? std::optional<std::string> { v } : std::optional<std::string> {};
+        if (sqlite3_column_type(stmt, col) == SQLITE_NULL)
+            return std::optional<std::string> {};
+        return std::optional<std::string> { sql_column_string(stmt, col) };
     }
     else if constexpr (std::is_same_v<rtype, bool>)
     {
@@ -325,6 +358,10 @@ public:
 
     [[nodiscard]] inline bool rollback() noexcept { return try_rollback(); }
 
+    // The connection is gone (closed, or replaced in a forked child), and the
+    // transaction with it: never touch it again.
+    inline void abandon() noexcept { db = nullptr; }
+
     inline bool try_rollback() noexcept
     {
         if (db && !committed)
@@ -439,6 +476,7 @@ public:
                 throw std::runtime_error(msg);
             }
             db.reset(tmp_db);
+            register_unix_now(tmp_db);
         }
         else
         {
