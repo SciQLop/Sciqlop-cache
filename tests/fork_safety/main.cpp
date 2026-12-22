@@ -134,4 +134,34 @@ TEST_CASE("forked children storing file-backed values never share an on-disk pat
     CHECK(blob_files == 2);
 }
 
+
+struct StorageFailingInAChild : DiskStorage
+{
+    using DiskStorage::DiskStorage;
+    void reseed() { throw std::runtime_error("no random numbers"); }
+};
+
+// An exception leaving a fork handler ends the child.
+TEST_CASE("a child that can't reopen a store goes on without it")
+{
+    AutoCleanDirectory dir("fork_failing_storage");
+    _Store<StorageFailingInAChild> store(dir.path() / "c");
+    Cache other(dir.path() / "other");
+
+    pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0)
+    {
+        bool refused = false;
+        try { store.set("k", std::string("v")); }
+        catch (const std::runtime_error&) { refused = true; }
+        std::exit(refused && other.set("k", std::string("v")) ? 0 : 2);
+    }
+    int status = 0;
+    REQUIRE(waitpid(pid, &status, 0) == pid);
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+    CHECK(store.set("k", std::string("v")));
+}
+
 #endif // _WIN32

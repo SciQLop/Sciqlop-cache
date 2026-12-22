@@ -178,11 +178,12 @@ inline void _after_fork_in_child()
 inline void _ensure_atfork_registered()
 {
 #ifndef _WIN32
-    static std::once_flag once;
-    std::call_once(once, [] {
+    // Not std::call_once: after an exception, some platforms hang on the next call.
+    [[maybe_unused]] static const bool registered = [] {
         if (int rc = pthread_atfork(_before_fork, _after_fork_in_parent, _after_fork_in_child))
             throw std::system_error(rc, std::generic_category(), "pthread_atfork");
-    });
+        return true;
+    }();
 #endif
 }
 

@@ -68,6 +68,8 @@ Things to know:
   whatever you pass.
 - ``transact(key)`` and ``lock(key)`` work on one shard. There are no cross-shard
   transactions.
+- Inside ``transact(key)``, only use keys of that shard. Two threads that each hold one shard
+  and then use the other's wait for each other forever, whatever the ``timeout``.
 - Whole-store operations (``len``, ``clear``, ``check``, iteration) visit every shard.
 
 For a single process, or a few writers, a plain ``Cache`` is simpler.
