@@ -168,15 +168,16 @@ def _encode_key(store, key):
 
 def _record_encoded_keys(store):
     # Inside a transact() the record can still roll back, so it is only
-    # remembered for that transaction.
+    # remembered for that transaction. Found by a later one, it was committed.
     serial = store._txn_serial(_ENCODED_KEYS)
     if serial and serial == store._encoded_in_txn:
         return
-    store.set_meta(_ENCODED_KEYS, "1")
-    if serial:
-        store._encoded_in_txn = serial
-    else:
-        store._keys_encoded = True
+    if store.get_meta(_ENCODED_KEYS) is None:
+        store.set_meta(_ENCODED_KEYS, "1")
+        if serial:
+            store._encoded_in_txn = serial
+            return
+    store._keys_encoded = True
 
 
 def _init_key_encoding(store):
@@ -370,7 +371,7 @@ def _apply_max_size(store, requested):
     stored = store.get_meta(_META_MAX_SIZE)
     if requested is _SENTINEL:
         requested = int(stored or 0)
-    if stored != str(requested):  # opening an unchanged store must not write
+    elif stored != str(requested):  # opening an unchanged store must not write
         store.set_meta(_META_MAX_SIZE, str(requested))
     if requested != 0:
         store.set_max_cache_size(requested)

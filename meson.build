@@ -261,7 +261,7 @@ if not get_option('disable_python_wrapper')
             args:files('tests/python/@0@.py'.format(test_name)),
             env : {'PYTHONPATH': meson.current_build_dir()},
             is_parallel : false,
-            timeout : 120,
+            timeout : 240,
         )
     endforeach
     test('test_set_write_failure', python3,

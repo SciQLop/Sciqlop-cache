@@ -10,6 +10,7 @@ import unittest
 from collections import Counter
 from datetime import timedelta
 from pathlib import Path
+from unittest import mock
 
 from pysciqlop_cache import Cache, FanoutCache, FanoutIndex, Index, Lock, MsgspecSerializer
 
@@ -140,6 +141,15 @@ class Keys(_Stores):
         cache = self.store()
         cache[tuple(str(i % 50) for i in range(100, 200))] = 1
         self.assertEqual(cache.get(tuple(str(i % 50) for i in range(100, 200))), 1)
+
+    def test_key_encoding_is_recorded_once(self):
+        # It was written again in every transaction, incr() included.
+        cache = self.store()
+        cache.incr(5)
+        cache.incr(5)
+        with mock.patch.object(Cache, "set_meta", side_effect=AssertionError):
+            cache.incr(5)
+        self.assertEqual(cache[5], 3)
 
     def test_too_deeply_nested_tuple_key_raises(self):
         key = ()

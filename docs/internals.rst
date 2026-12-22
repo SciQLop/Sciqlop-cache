@@ -76,15 +76,16 @@ The write path
         participant Q as SQLite (WAL)
 
         U->>S: set(key, big_value)
-        S->>S: lock, BEGIN EXCLUSIVE
         S->>D: store(value)
         D->>D: create ab/cd/<uuid>-<pid> exclusively, write, close
         D-->>S: relative path
+        S->>S: lock, BEGIN EXCLUSIVE
         S->>Q: insert or update the row (key, path, size, ...)
         Note over S,Q: a trigger queues the old file<br/>in the trash table, same transaction
         S->>Q: COMMIT
 
-Outside a transaction, a value of 1 MiB or more is written before the lock is taken.
+The file is written before the lock is taken, so a slow disk only delays the call that
+writes to it. Inside a ``transact()`` block the lock is already held.
 
 Three properties follow from this order:
 

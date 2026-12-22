@@ -52,7 +52,8 @@ What works the same
 Keys
     Any hashable key works: ``str``, ``int``, ``float``, ``bytes``, ``tuple``,
     ``frozenset``, ... ``bool`` keys are stored as ``int`` (``True`` and ``1`` are the same
-    key), like diskcache. A ``str`` key starting with ``"\x00"`` is reserved.
+    key), like diskcache. A ``str`` key may
+    start with ``"\x00"`` too.
 
 ``get()`` / ``pop()`` with metadata
     ``expire_time=True`` and ``tag=True`` return the same tuples as diskcache:
@@ -91,14 +92,13 @@ Constructors
     :class:`pysciqlop_cache.Timeout` (a :class:`RuntimeError`) is raised when the database
     stays locked longer than ``timeout``.
 
-``sqlite3.DatabaseError``
-    A damaged database raises :class:`pysciqlop_cache.CorruptedError` (a
-    :class:`RuntimeError`).
 
 What differs
 ============
 
 - ``Cache()`` without a directory uses ``./.cache/``, not a temporary directory.
+- A damaged database raises :class:`pysciqlop_cache.CorruptedError` (a
+  :class:`RuntimeError`), not ``sqlite3.DatabaseError``.
 - There is no default size limit (diskcache's is 1 GiB).
 - ``close()`` is a real, final shutdown, and ``with cache:`` does not call it. Using a
   closed cache raises :class:`RuntimeError`. You never need to call it.

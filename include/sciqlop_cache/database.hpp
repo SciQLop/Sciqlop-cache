@@ -10,6 +10,9 @@
 #include "sciqlop_cache/utils/concepts.hpp"
 #include "sciqlop_cache/utils/time.hpp"
 #include "sciqlop_cache/Profiling.hpp"
+#include <algorithm>
+#include <thread>
+#include <random>
 #include <cpp_utils/lifetime/scope_leaving_guards.hpp>
 #include <cpp_utils/types/detectors.hpp>
 #include <chrono>
@@ -432,9 +435,42 @@ public:
     }
 };
 
+// Replaces sqlite3_busy_timeout(), whose waits grow to 0.1 s: a process that
+// writes in a loop frees the lock for microseconds, and the others missed it for
+// as long as the loop ran. Short random waits find such a gap within a few ms;
+// a try costs a few system calls.
+class BusyWait
+{
+    using clock = std::chrono::steady_clock;
+    std::chrono::milliseconds _timeout { 0 };
+    clock::time_point _begin;
+
+    static int _wait(void* self, int tries)
+    {
+        auto& busy = *static_cast<BusyWait*>(self);
+        if (tries == 0)
+            busy._begin = clock::now();
+        if (clock::now() - busy._begin >= busy._timeout)
+            return 0;
+        thread_local std::minstd_rand random { std::random_device {}() };
+        const int longest = std::min(100 << std::min(tries, 5), 2000);
+        std::this_thread::sleep_for(std::chrono::microseconds(
+            std::uniform_int_distribution<int>(longest / 4, longest)(random)));
+        return 1;
+    }
+
+public:
+    int install(sqlite3* db, int timeout_ms)
+    {
+        _timeout = std::chrono::milliseconds(timeout_ms);
+        return sqlite3_busy_handler(db, &_wait, this);
+    }
+};
+
 class Database
 {
 private:
+    BusyWait _busy_wait; // the connection points to it
     std::unique_ptr<sqlite3, SQLiteDeleter> db;
 
     void _ensure_parent_directory(const std::filesystem::path& db_path)
@@ -477,7 +513,7 @@ public:
 
         if (tmp_db && check == SQLITE_OK)
         {
-            if (sqlite3_busy_timeout(tmp_db, busy_timeout_ms) != SQLITE_OK)
+            if (_busy_wait.install(tmp_db, busy_timeout_ms) != SQLITE_OK)
             {
                 auto msg = std::string("Failed to set busy timeout: ")
                     + sqlite3_errmsg(tmp_db);

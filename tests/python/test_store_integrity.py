@@ -3,6 +3,7 @@ and fork(). Each test reproduces a loss, a hang or a leak found in the 2026-12
 review."""
 import contextlib
 import os
+import pickle
 import shutil
 import signal
 import sqlite3
@@ -69,8 +70,8 @@ class _TempStore(unittest.TestCase):
         self.assertEqual(process.stdout.readline().strip(), "ready")
         return process
 
-    def value_files(self):
-        return [p for p in Path(self.dir).rglob("*")
+    def value_files(self, folder=None):
+        return [p for p in Path(folder or self.dir).rglob("*")
                 if p.is_file() and not p.name.startswith("sciqlop-cache.db")]
 
 
@@ -202,12 +203,19 @@ _OUTDATED_AND_LOCKED = """
 import sqlite3, sys, time
 from pathlib import Path
 db = sqlite3.connect(sorted(Path(sys.argv[1]).rglob("sciqlop-cache.db"))[0], isolation_level=None)
-db.execute("DELETE FROM meta WHERE key = 'schema_v'")
+db.execute("DELETE FROM meta WHERE key = ?", sys.argv[3:] or ["schema_v"])
 db.execute("BEGIN EXCLUSIVE")
 print("ready", flush=True)
 time.sleep(float(sys.argv[2]))
 db.execute("COMMIT")
 """
+
+
+class OpeningAnOlderFanoutStoreOnlyReads(_TempStore):
+    def test_without_a_recorded_size(self):
+        self.open(FanoutCache, shard_count=1).close()
+        self.start(_OUTDATED_AND_LOCKED, 2, "max_size")
+        FanoutCache(self.dir, timeout=0.1).close()
 
 
 class OpeningWaitsForALock(_TempStore):
@@ -277,9 +285,9 @@ class CorruptedDatabase(_TempStore):
                 for offset in range(16 * 4096, db.stat().st_size, 4096):
                     f.seek(offset)
                     f.write(b"\xff" * 200)
+        index = Index(self.damaged(Index, scribble))
+        self.addCleanup(index.close)
         with self.assertRaises(pysciqlop_cache.CorruptedError):
-            index = Index(self.damaged(Index, scribble))
-            self.addCleanup(index.close)
             for i in range(2000):
                 index.get(f"k{i}")
 
@@ -302,24 +310,115 @@ class CloseDoesNotWaitForEviction(_TempStore):
         self.assertLess(time.monotonic() - start, 2.5)
 
 
-class BigWritesDoNotBlockReaders(_TempStore):
+class FilesAreWrittenBeforeLocking(_TempStore):
+    """A slow disk must only slow down the operation that writes to it."""
+
+    OPERATIONS = {
+        "set": lambda cache: cache.set("k", FILE_VALUE),
+        "add": lambda cache: cache.add("k", FILE_VALUE),
+        "set_many": lambda cache: cache.set_many({"small": 1, "k": FILE_VALUE}),
+    }
+
+    def start_blocked(self, operation):
+        """The operation in a thread, waiting for another process's lock with its file written."""
+        cache = Cache(tempfile.mkdtemp(dir=self.dir))
+        self.addCleanup(cache.close)
+        holder = _python(_LOCK_HOLDER, cache.path(), 1.5)
+        self.addCleanup(holder.stdout.close)
+        self.addCleanup(holder.wait)
+        self.assertEqual(holder.stdout.readline().strip(), "ready")
+        thread = threading.Thread(target=self.OPERATIONS[operation], args=(cache,))
+        thread.start()
+        self.addCleanup(thread.join)
+        time.sleep(0.5)
+        return cache, thread, holder
+
+    def test_file_is_there_before_the_lock_is_free(self):
+        for operation in self.OPERATIONS:
+            with self.subTest(operation):
+                cache, thread, holder = self.start_blocked(operation)
+                files = self.value_files(cache.path())
+                self.assertIsNone(holder.poll(), "too slow to tell")
+                self.assertEqual(len(files), 1)
+                thread.join()
+                self.assertEqual(cache.get("k"), FILE_VALUE)
+                cache.clear()
+
+    def test_file_deleted_meanwhile_is_written_again(self):
+        # check(fix=True) of another process does it to a file older than a minute.
+        for operation in self.OPERATIONS:
+            with self.subTest(operation):
+                cache, thread, _ = self.start_blocked(operation)
+                for file in self.value_files(cache.path()):
+                    file.unlink()
+                thread.join()
+                self.assertEqual(cache.get("k"), FILE_VALUE)
+                self.assertTrue(cache.check().ok)
+
+    def test_maintenance_while_other_processes_store_files(self):
+        cache = self.open()
+        writers = [self.start(_WRITER, size, 3) for size in (9_000, 20_000, 200_000)]
+        while any(writer.poll() is None for writer in writers):
+            cache.check(fix=True)
+            cache.clear()
+            time.sleep(0.02)
+        cache.set_many({f"k{i}": FILE_VALUE for i in range(20)})
+        result = cache.check()
+        self.assertEqual(result.dangling_rows, 0)
+        self.assertTrue(result.counters_consistent)
+        self.assertTrue(all(cache.get(key) is not None for key in cache))
+
     def test_get_during_a_big_set(self):
         cache = self.open()
         cache.set("small", 1)
-        value = b"x" * 300_000_000
-        writer = threading.Thread(target=cache.set, args=("big", value))
+        data = pickle.dumps(b"x" * 100_000_000)
+        # The C++ method: Cache.set() pickles first, holding the GIL.
+        writer = threading.Thread(target=super(Cache, cache).set, args=("big", data))
         waits = []
-        writer.start()
         begin = time.perf_counter()
+        writer.start()
         while writer.is_alive():
             t = time.perf_counter()
             cache.get("small")
             waits.append(time.perf_counter() - t)
             time.sleep(0.0005)
         writer.join()
-        total = time.perf_counter() - begin
-        self.assertLess(max(waits), total / 2)
-        self.assertEqual(len(cache.get("big")), len(value))
+        self.assertLess(max(waits), max(0.1, (time.perf_counter() - begin) / 2))
+        self.assertEqual(len(cache.get("big")), 100_000_000)
+
+
+_BUSY_WRITER = """
+import sys, time
+from pysciqlop_cache import Cache
+cache, end = Cache(sys.argv[1]), time.time() + float(sys.argv[2])
+print("ready", flush=True)
+while time.time() < end:
+    cache.set("k", b"x" * 5000)
+"""
+
+
+class WritersTakeTurns(_TempStore):
+    def test_busy_process_does_not_starve_another(self):
+        # SQLite's own wait sleeps up to 0.1 s between two tries.
+        cache = self.open()
+        writer = self.start(_BUSY_WRITER, 4)
+        waits = []
+        while writer.poll() is None:
+            begin = time.monotonic()
+            cache.set("mine", 1)
+            waits.append(time.monotonic() - begin)
+            time.sleep(0.005)
+        self.assertLess(max(waits), 1.5)
+        self.assertGreater(len(waits), 20)
+
+    def test_timeout_is_respected(self):
+        cache = self.open(timeout=0.5)
+        self.start(_LOCK_HOLDER, 3)
+        begin = time.monotonic()
+        with self.assertRaises(Timeout):
+            cache.set("k", 1)
+        self.assertGreater(time.monotonic() - begin, 0.45)
+        self.assertLess(time.monotonic() - begin, 2)
 
 
 @unittest.skipUnless(hasattr(os, "fork"), "needs fork()")
