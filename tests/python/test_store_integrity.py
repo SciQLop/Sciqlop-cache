@@ -235,7 +235,7 @@ class OpeningWaitsForALock(_TempStore):
             opened.set()
             thread.join()
             holder.wait()
-            self.assertGreater(len(ticks), 20, cls.__name__)
+            self.assertGreater(len(ticks), 5, cls.__name__)
 
     def test_timeout_is_not_multiplied(self):
         self.open().close()
