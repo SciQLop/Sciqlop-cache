@@ -605,8 +605,8 @@ os.register_at_fork(after_in_child=drop)
         self.run_script("""
 import resource
 store = Cache(path)
-limits = resource.getrlimit(resource.RLIMIT_NPROC)
-resource.setrlimit(resource.RLIMIT_NPROC, (1, limits[1]))
+soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+resource.setrlimit(resource.RLIMIT_NPROC, (1, hard))
 try:
     pid = os.fork()
     if pid == 0:
@@ -614,7 +614,8 @@ try:
     os.waitpid(pid, 0)  # root has no such limit
 except OSError:
     pass
-resource.setrlimit(resource.RLIMIT_NPROC, limits)
+hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]  # macOS lowered it
+resource.setrlimit(resource.RLIMIT_NPROC, (min(soft, hard), hard))
 thread = threading.Thread(target=store.set, args=("k", 1))
 thread.start()
 thread.join()
