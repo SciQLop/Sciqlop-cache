@@ -4,6 +4,8 @@
 #include "disk_storage.hpp"
 #include "policies.hpp"
 #include "utils/concepts.hpp"
+#include <system_error>
+#include <deque>
 #include <cpp_utils/io/memory_mapped_file.hpp>
 #include <cstdio>
 #include <cstring>
@@ -178,7 +180,8 @@ inline void _ensure_atfork_registered()
 #ifndef _WIN32
     static std::once_flag once;
     std::call_once(once, [] {
-        pthread_atfork(_before_fork, _after_fork_in_parent, _after_fork_in_child);
+        if (int rc = pthread_atfork(_before_fork, _after_fork_in_parent, _after_fork_in_child))
+            throw std::system_error(rc, std::generic_category(), "pthread_atfork");
     });
 #endif
 }
@@ -599,10 +602,16 @@ class _Store : private Policies..., private _ForkAware
     {
         if constexpr (has_tags)
         {
-            const auto columns = _db.exec<std::size_t>("SELECT COUNT(*) FROM pragma_table_info('cache');");
-            if (columns.value_or(0) > 0
-                && !_db.exec<std::size_t>("SELECT 1 FROM pragma_table_info('cache') WHERE name = 'tag';"))
+            const auto missing = [this] {
+                return _db.exec<std::size_t>("SELECT 1 FROM (SELECT SUM(name = 'tag') AS tags"
+                                             " FROM pragma_table_info('cache')) WHERE tags = 0;").has_value();
+            };
+            if (!missing())
+                return;
+            Transaction txn(_db.get(), true);
+            if (missing()) // no other process added it meanwhile
                 (void)_db.exec(std::string("ALTER TABLE cache ADD COLUMN tag TEXT DEFAULT NULL;"));
+            txn.commit();
         }
     }
 
@@ -710,14 +719,19 @@ class _Store : private Policies..., private _ForkAware
         // sequences and file-backed values for different keys collide on the
         // same on-disk path. (The pid in the filename is the structural
         // backstop; this removes the root cause.)
-        storage->reseed();
-        if (!_db.opened())
-            return; // closed before the fork: stays closed
-        _finalize_statements();
-        _db.close();
         // An exception would end the child. The store stays closed, and says so
         // when used.
-        try { _init_db(); } catch (const std::exception&) { return; }
+        try
+        {
+            const bool open = _db.opened();
+            _finalize_statements();
+            _db.close();
+            storage->reseed();
+            if (!open)
+                return;
+            _init_db();
+        }
+        catch (const std::exception&) { return; }
         _restart_checkpoint_thread();
     }
 
@@ -1295,12 +1309,6 @@ private:
             throw std::runtime_error("SQLite write rejected by a constraint");
     }
 
-    // From this size on, the value file is written before the store is locked:
-    // other threads and processes don't wait for the disk. Below, writing takes
-    // about as long as the transaction itself, and locking first means a busy
-    // store costs no file.
-    static constexpr std::size_t _unlocked_write_min = 1024 * 1024;
-
     // A value file no committed row references yet: removed unless kept.
     // Declare it before the transaction, so the rollback comes first.
     struct _PendingFile
@@ -1319,9 +1327,12 @@ private:
         void keep() { path.clear(); }
     };
 
+    // Before the store is locked: other threads and processes must not wait for
+    // the disk (a 20 KB value on a saturated one kept them out for its whole
+    // write). Inside a transaction the store is locked already.
     void _write_before_locking(_PendingFile& file, const Payload auto& value)
     {
-        if (std::size(value) >= _unlocked_write_min)
+        if (file.path.empty())
             file.path = storage->store(value, [this] {
                 auto db = this->db();
                 return storage->generate_random_filename();
@@ -1330,9 +1341,9 @@ private:
 
     // Under the write lock. check(fix=True) may have taken a file written long
     // before its row for an orphan; it deletes under this same lock.
-    void _write_if_needed(_PendingFile& file, const Payload auto& value)
+    void _write_again_if_deleted(_PendingFile& file, const Payload auto& value)
     {
-        if (file.path.empty() || !storage->file_exists(file.path))
+        if (!storage->file_exists(file.path))
             file.path = storage->store(value);
     }
 
@@ -1363,6 +1374,16 @@ private:
                           const std::optional<std::string>& tag = std::nullopt,
                           bool keep_meta = false)
     {
+        _PendingFile file { *storage };
+        return _set_impl(key, value, expires_secs, tag, keep_meta, file);
+    }
+
+    // `file` may already hold the value, see _set_many_impl().
+    inline bool _set_impl(const std::string& key, const Payload auto& value,
+                          std::optional<double> expires_secs,
+                          const std::optional<std::string>& tag, bool keep_meta,
+                          _PendingFile& file)
+    {
         // A blob is bound as one contiguous SQLite value.
         if (_fits_in_a_blob(value))
         {
@@ -1372,11 +1393,10 @@ private:
                 return _set_blob(key, value.flatten(), expires_secs, tag, keep_meta);
         }
 
-        _PendingFile file { *storage };
         _write_before_locking(file, value);
         auto db = this->db();
         _NestedTxn txn(*this);
-        _write_if_needed(file, value);
+        _write_again_if_deleted(file, value);
         const auto path_str = file.path.generic_string();
         auto binded = (keep_meta ? OVERWRITE_PATH_STMT : REPLACE_PATH_STMT).bind_all();
         _bind_core_and_policies(binded.get(), key, path_str, std::size(value),
@@ -1408,15 +1428,26 @@ private:
     void _set_many_impl(const auto& items, std::optional<double> expires_secs,
                         const std::optional<std::string>& tag)
     {
+        const auto with_payload = [](const auto& value, auto&& f) {
+            if constexpr (Payload<std::remove_cvref_t<decltype(value)>>)
+                f(value);
+            else
+                value.visit(f);
+        };
+        std::deque<_PendingFile> files;
+        for (const auto& [key, value] : items)
+            with_payload(value, [&](const auto& data) {
+                auto& file = files.emplace_back(*storage);
+                if (!_fits_in_a_blob(data))
+                    _write_before_locking(file, data);
+            });
         auto db = this->db();
         _NestedTxn txn(*this);
+        auto file = files.begin();
         for (const auto& [key, value] : items)
-        {
-            if constexpr (Payload<std::remove_cvref_t<decltype(value)>>)
-                _set_impl(key, value, expires_secs, tag);
-            else
-                value.visit([&](const auto& data) { _set_impl(key, data, expires_secs, tag); });
-        }
+            with_payload(value, [&](const auto& data) {
+                _set_impl(key, data, expires_secs, tag, false, *file++);
+            });
         txn.commit();
     }
 
@@ -1438,7 +1469,7 @@ private:
         _write_before_locking(file, value);
         auto db = this->db();
         _NestedTxn txn(*this);
-        _write_if_needed(file, value);
+        _write_again_if_deleted(file, value);
         const auto path_str = file.path.generic_string();
         auto binded = INSERT_PATH_STMT.bind_all();
         _bind_core_and_policies(binded.get(), key, path_str, std::size(value),
