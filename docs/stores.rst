@@ -63,7 +63,9 @@ several independent databases:
 
 Things to know:
 
-- ``max_size`` applies to each shard.
+- ``max_size`` applies to each shard. Like ``Cache``, the store remembers it.
+- ``shard_count`` only matters when the store is created. An existing store keeps its own,
+  whatever you pass.
 - ``transact(key)`` and ``lock(key)`` work on one shard. There are no cross-shard
   transactions.
 - Whole-store operations (``len``, ``clear``, ``check``, iteration) visit every shard.

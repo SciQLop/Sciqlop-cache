@@ -49,7 +49,7 @@ Expiration and tags
     print(cache.evict_tag("sensor"))                    # removes both sensor entries
     # 2
 
-``expire`` takes seconds (int or float) or a :class:`datetime.timedelta`. Expired
+``expire`` takes seconds (int or float, fractions count) or a :class:`datetime.timedelta`. Expired
 entries are absent right away, for every operation (``add()`` can store over one), and a
 background thread deletes them.
 
