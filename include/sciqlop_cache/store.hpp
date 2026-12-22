@@ -66,9 +66,10 @@ public:
     virtual void _fork_unlock() = 0;
 };
 
-inline std::mutex& _fork_registry_mutex()
+// Recursive: a hook of the application may open a store in the forking thread.
+inline std::recursive_mutex& _fork_registry_mutex()
 {
-    static std::mutex m;
+    static std::recursive_mutex m;
     return m;
 }
 
@@ -93,9 +94,9 @@ inline std::vector<_ForkAware*>& _fork_held()
     return held;
 }
 
-inline bool _try_quiesce_for_fork()
+// Under the registry mutex.
+inline bool _try_lock_stores()
 {
-    std::lock_guard<std::mutex> g(_fork_registry_mutex());
     auto& held = _fork_held();
     for (auto* store : _fork_registry())
     {
@@ -111,49 +112,65 @@ inline bool _try_quiesce_for_fork()
     return true;
 }
 
+inline int& _fork_registry_locks()
+{
+    thread_local int locks = 0;
+    return locks;
+}
+
+// Until resume_after_fork(), no other thread can use, open or destroy a store.
+// A host with a lock of its own calls it before the fork, without that lock: in
+// the handler below, CPython holds more locks than the GIL when it comes from
+// os.fork(), so waiting there could deadlock. It has nothing to wait for then.
+// subprocess can fork without running Python's hooks, nor taking those locks.
+inline void _ensure_atfork_registered();
+
 inline void quiesce_for_fork()
 {
-    while (!_try_quiesce_for_fork())
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    // Even without any store: only the child's handler frees the registry there.
+    _ensure_atfork_registered();
+    _fork_registry_mutex().lock();
+    while (!_try_lock_stores())
+    {
+        _fork_registry_mutex().unlock();
+        wait_without_host_lock([] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); });
+        _fork_registry_mutex().lock();
+    }
+    ++_fork_registry_locks();
 }
 
-// Parent side, after the fork. In the child the mutexes are new ones, so only
-// the list is dropped. A store being destroyed has left the registry but is still
-// there: its destructor waits for the mutex held here.
-inline void resume_after_fork(bool in_child)
+// In the parent. Undoes every quiesce_for_fork() of this thread.
+inline void resume_after_fork()
 {
-    if (!in_child)
-        for (auto* store : _fork_held())
-            store->_fork_unlock();
+    for (auto* store : _fork_held())
+        store->_fork_unlock();
     _fork_held().clear();
-}
-
-// A host's own hook may have quiesced the stores already. subprocess can fork
-// without running Python's hooks, hence this second chance.
-inline bool& _quiesced_by_handler()
-{
-    thread_local bool by_handler = false;
-    return by_handler;
+    for (auto& locks = _fork_registry_locks(); locks > 0; --locks)
+        _fork_registry_mutex().unlock();
 }
 
 inline void _before_fork()
 {
-    _quiesced_by_handler() = _fork_held().empty();
-    if (_quiesced_by_handler() && !_try_quiesce_for_fork())
-        wait_without_host_lock(quiesce_for_fork);
-    _fork_registry_mutex().lock();
+    quiesce_for_fork();
     for (auto* s : _fork_registry())
         s->_fork_prepare();
 }
 
-inline void _after_fork(bool in_child)
+inline void _after_fork_in_parent()
 {
     for (auto* s : _fork_registry())
-        in_child ? s->_fork_child() : s->_fork_parent();
-    _fork_registry_mutex().unlock();
-    // At once in the child: its mutexes are new, nothing is held any more.
-    if (in_child || _quiesced_by_handler())
-        resume_after_fork(in_child);
+        s->_fork_parent();
+    resume_after_fork();
+}
+
+// The mutexes locked before the fork can't be unlocked here, see _fork_child().
+inline void _after_fork_in_child()
+{
+    new (&_fork_registry_mutex()) std::recursive_mutex();
+    _fork_registry_locks() = 0;
+    _fork_held().clear();
+    for (auto* s : _fork_registry())
+        s->_fork_child();
 }
 
 inline void _ensure_atfork_registered()
@@ -161,7 +178,7 @@ inline void _ensure_atfork_registered()
 #ifndef _WIN32
     static std::once_flag once;
     std::call_once(once, [] {
-        pthread_atfork(_before_fork, [] { _after_fork(false); }, [] { _after_fork(true); });
+        pthread_atfork(_before_fork, _after_fork_in_parent, _after_fork_in_child);
     });
 #endif
 }
@@ -169,13 +186,13 @@ inline void _ensure_atfork_registered()
 inline void _register_fork_aware(_ForkAware* s)
 {
     _ensure_atfork_registered();
-    std::lock_guard<std::mutex> g(_fork_registry_mutex());
+    std::lock_guard<std::recursive_mutex> g(_fork_registry_mutex());
     _fork_registry().insert(s);
 }
 
 inline void _unregister_fork_aware(_ForkAware* s)
 {
-    std::lock_guard<std::mutex> g(_fork_registry_mutex());
+    std::lock_guard<std::recursive_mutex> g(_fork_registry_mutex());
     _fork_registry().erase(s);
 }
 
@@ -497,6 +514,8 @@ class _Store : private Policies..., private _ForkAware
 
     void _init_db()
     {
+        using clock = std::chrono::steady_clock;
+        const auto deadline = clock::now() + std::chrono::milliseconds(std::max(_busy_timeout_ms, 1000));
         auto init_stmts = { std::string(_PRAGMA_SQL) };
         for (int attempt = 0; attempt < 5; ++attempt)
         {
@@ -505,6 +524,7 @@ class _Store : private Policies..., private _ForkAware
                 _db.open(this->cache_path / db_fname, init_stmts, _busy_timeout_ms);
                 if (!_schema_is_current())
                 {
+                    _add_missing_columns();
                     (void)_db.exec("BEGIN IMMEDIATE;" + _schema_sql() + "COMMIT;");
                     _migrate_schema();
                     _db.exec(SET_META_SQL, std::string("schema_v"), _schema_version());
@@ -516,7 +536,8 @@ class _Store : private Policies..., private _ForkAware
             catch (const std::runtime_error&)
             {
                 _db.close();
-                if (attempt == 4) throw;
+                // An attempt may have waited for the whole busy timeout already.
+                if (attempt == 4 || clock::now() >= deadline) throw;
                 std::this_thread::sleep_for(std::chrono::milliseconds(50 * (1 << attempt)));
             }
         }
@@ -573,24 +594,28 @@ class _Store : private Policies..., private _ForkAware
                        + " COMMIT;");
     }
 
+    // Before _schema_sql(), which creates an index on the column.
+    void _add_missing_columns()
+    {
+        if constexpr (has_tags)
+        {
+            const auto columns = _db.exec<std::size_t>("SELECT COUNT(*) FROM pragma_table_info('cache');");
+            if (columns.value_or(0) > 0
+                && !_db.exec<std::size_t>("SELECT 1 FROM pragma_table_info('cache') WHERE name = 'tag';"))
+                (void)_db.exec(std::string("ALTER TABLE cache ADD COLUMN tag TEXT DEFAULT NULL;"));
+        }
+    }
+
+    // Errors must not be ignored: the upgrade is recorded as done afterwards.
     void _migrate_schema()
     {
         // These are trigger names from a pre-0.1 schema that recomputed
         // SUM(size) per write; if they survived on a DB opened with an old
         // binary they would double-count alongside the new incremental
         // triggers above, so drop them unconditionally on every open.
-        sqlite3_exec(_db.get(), "DROP TRIGGER IF EXISTS cache_insert_meta;", nullptr, nullptr, nullptr);
-        sqlite3_exec(_db.get(), "DROP TRIGGER IF EXISTS cache_delete_meta;", nullptr, nullptr, nullptr);
-        sqlite3_exec(_db.get(), "DROP TRIGGER IF EXISTS cache_update_size;", nullptr, nullptr, nullptr);
-        if constexpr (has_tags)
-        {
-            sqlite3_exec(_db.get(),
-                "ALTER TABLE cache ADD COLUMN tag TEXT DEFAULT NULL;",
-                nullptr, nullptr, nullptr);
-            sqlite3_exec(_db.get(),
-                "CREATE INDEX IF NOT EXISTS idx_cache_tag ON cache(tag) WHERE tag IS NOT NULL;",
-                nullptr, nullptr, nullptr);
-        }
+        (void)_db.exec(std::string("DROP TRIGGER IF EXISTS cache_insert_meta;"
+                                   "DROP TRIGGER IF EXISTS cache_delete_meta;"
+                                   "DROP TRIGGER IF EXISTS cache_update_size;"));
         _guard_update_triggers();
         // One-time reconciliation for DBs whose maintained counters predate
         // the current counters_v (guarded by that marker row so each
@@ -638,23 +663,17 @@ class _Store : private Policies..., private _ForkAware
         try { _start_checkpoint_thread(); } catch (const std::system_error&) {}
     }
 
-    // prepare: stop the checkpoint thread (it closes its own connection) and
-    // take _mtx, so at fork the forking thread is the only one running and no
-    // background lock — store, libc malloc, or WAL — is held by a vanished
-    // thread.
-    void _fork_prepare() override
-    {
-        _stop_checkpoint_thread();
-        _mtx.lock();
-    }
+    // The forking thread holds _mtx in these three.
 
-    // parent: undo prepare — release _mtx and resume checkpointing. A store
-    // the user closed has no background thread to resume.
+    // prepare: stop the checkpoint thread (it closes its own connection), so at
+    // fork the forking thread is the only one running and no background lock —
+    // store, libc malloc, or WAL — is held by a vanished thread.
+    void _fork_prepare() override { _stop_checkpoint_thread(); }
+
+    // parent: a store the user closed has no background thread to resume.
     void _fork_parent() override
     {
-        const bool open = _db.opened();
-        _mtx.unlock();
-        if (open)
+        if (_db.opened())
             _restart_checkpoint_thread();
     }
 
@@ -696,7 +715,9 @@ class _Store : private Policies..., private _ForkAware
             return; // closed before the fork: stays closed
         _finalize_statements();
         _db.close();
-        _init_db();
+        // An exception would end the child. The store stays closed, and says so
+        // when used.
+        try { _init_db(); } catch (const std::exception&) { return; }
         _restart_checkpoint_thread();
     }
 
@@ -992,13 +1013,9 @@ public:
         {
             std::lock_guard lk { mtx };
             sqlite3_stmt* stmt = nullptr;
-            if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
-            {
-                std::string err = sqlite3_errmsg(db);
-                if (stmt) sqlite3_finalize(stmt);
-                throw std::runtime_error("Failed to prepare key iterator: " + err);
-            }
-            int rc = SQLITE_ROW;
+            int rc = sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr);
+            if (rc != SQLITE_OK)
+                throw_sqlite_error(rc, std::string("Failed to prepare key iterator: ") + sqlite3_errmsg(db));
             while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
                 _keys.push_back(sql_column_string(stmt, 0));
             sqlite3_finalize(stmt);
@@ -1062,6 +1079,7 @@ public:
             , _finished(other._finished)
             , _outermost(other._outermost)
             , _pid(other._pid)
+            , _committed(other._committed)
         {
             other._finished = true;
         }
@@ -1485,36 +1503,41 @@ public:
             , _owner_pid(_sq_getpid())
     {
         _busy_timeout_ms = busy_timeout_ms;
-        _init_db();
-        _checkpoint_thread = std::thread(&_Store::_checkpoint_loop, this);
-        // Register last, once fully built, so a concurrent fork's handlers only
-        // ever see a complete store.
+        // Registered but locked until it is open: a fork waits for it. The child
+        // would otherwise inherit SQLite in the middle of an operation.
+        std::lock_guard<std::recursive_mutex> g(_mtx);
         _register_fork_aware(this);
+        try
+        {
+            _init_db();
+            _start_checkpoint_thread();
+        }
+        catch (...)
+        {
+            _unregister_fork_aware(this);
+            throw;
+        }
     }
 
     ~_Store()
     {
-        // Deregister first so fork handlers cannot touch a store mid-teardown;
-        // this also serialises against an in-progress fork via the registry lock.
-        _unregister_fork_aware(this);
         if (_sq_getpid() != _owner_pid)
         {
+            _unregister_fork_aware(this);
             if (_checkpoint_thread.joinable())
                 (void)new std::thread(std::move(_checkpoint_thread));
             return;
         }
-        _stop_checkpoint.store(true, std::memory_order_relaxed);
-        _checkpoint_cv.notify_one();
-        if (_checkpoint_thread.joinable())
-            _checkpoint_thread.join();
-        // A forking thread may own the mutex until its fork is done.
+        // A forking thread may own the mutex until its fork is done. Then a fork
+        // waits for this destructor, which leaves the registry last.
         if (!_mtx.try_lock())
             wait_without_host_lock([this] { _mtx.lock(); });
         std::lock_guard<std::recursive_mutex> g(_mtx, std::adopt_lock);
         // Or this is the forking thread: resume_after_fork() must not see us.
-        if (std::erase(_fork_held(), static_cast<_ForkAware*>(this)))
+        for (auto n = std::erase(_fork_held(), static_cast<_ForkAware*>(this)); n > 0; --n)
             _mtx.unlock();
         try { close(); } catch (...) {}
+        _unregister_fork_aware(this);
     }
 
     [[nodiscard]] inline bool opened() const { return _raw_db()->opened(); }
@@ -1538,8 +1561,11 @@ public:
     // fail on any file-backed value that had been read.
     // Pending reads are written here, not by the exiting checkpoint thread: a
     // close() right after open can stop it before it has a connection.
+    // Locked first: a fork stops and restarts that thread too. The checkpoint
+    // thread never takes _mtx, so waiting for it here is safe.
     inline bool close()
     {
+        auto g = _raw_db();
         _stop_checkpoint_thread();
         if constexpr (has_eviction)
         {
@@ -1547,7 +1573,6 @@ public:
                 _flush_uses();
         }
         storage->clear_mmap_cache();
-        auto g = _raw_db();
         const bool finalized = _finalize_statements();
         const bool closed = g->close();
         if (_txn_depth > 0) // closed inside a transact(): SQLite rolled it back

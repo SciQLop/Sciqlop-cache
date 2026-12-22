@@ -46,6 +46,8 @@ Locks and errors
 
 .. autoexception:: Timeout
 
+.. autoexception:: CorruptedError
+
 Serializers
 ===========
 

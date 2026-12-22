@@ -80,9 +80,11 @@ The write path
         S->>D: store(value)
         D->>D: create ab/cd/<uuid>-<pid> exclusively, write, close
         D-->>S: relative path
-        S->>Q: REPLACE INTO cache (key, path, size, ...)
+        S->>Q: insert or update the row (key, path, size, ...)
         Note over S,Q: a trigger queues the old file<br/>in the trash table, same transaction
         S->>Q: COMMIT
+
+Outside a transaction, a value of 1 MiB or more is written before the lock is taken.
 
 Three properties follow from this order:
 

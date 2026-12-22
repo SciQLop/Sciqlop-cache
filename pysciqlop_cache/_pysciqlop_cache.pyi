@@ -98,6 +98,9 @@ class IndexTransactionGuard:
 class Timeout(RuntimeError):
     pass
 
+class CorruptedError(RuntimeError):
+    pass
+
 class Cache:
     def __init__(self, cache_path: str = '.cache/', max_size: int = 0, timeout: float = 600.0) -> None: ...
 
