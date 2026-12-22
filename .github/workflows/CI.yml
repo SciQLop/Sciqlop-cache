@@ -95,7 +95,7 @@ jobs:
           echo 'CIBW_CONTAINER_ENGINE=docker; create_args: --volume=${{ github.workspace }}/.ccache:/host_ccache' >> $GITHUB_ENV
 
       - name: Build wheels
-        uses: pypa/cibuildwheel@v4.3.5
+        uses: pypa/cibuildwheel@v4.4.0
 
       - name: Show ccache size (Linux)
         if: runner.os == 'Linux' && always()
