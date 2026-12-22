@@ -136,6 +136,13 @@ class Keys(_Stores):
         cache[tuple(str(i % 50) for i in range(100, 200))] = 1
         self.assertEqual(cache.get(tuple(str(i % 50) for i in range(100, 200))), 1)
 
+    def test_too_deeply_nested_tuple_key_raises(self):
+        key = ()
+        for _ in range(1_000_000):
+            key = (key, "a")
+        with self.assertRaises(RecursionError):
+            self.store().get(key)
+
     def test_tuple_keys_without_repeats_keep_their_stored_form(self):
         import base64
         import pickle

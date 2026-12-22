@@ -317,6 +317,10 @@ static nb::object _share_strings(nb::handle obj, nb::dict& seen)
     }
     if (!PyTuple_CheckExact(obj.ptr()))
         return nb::borrow(obj);
+    // RecursionError on a very deep tuple, as from pickle, not a stack overflow.
+    if (Py_EnterRecursiveCall(" while encoding a key"))
+        nb::raise_python_error();
+    struct Leave { ~Leave() { Py_LeaveRecursiveCall(); } } leave;
     nb::list items;
     for (nb::handle item : nb::borrow<nb::tuple>(obj))
         items.append(_share_strings(item, seen));
