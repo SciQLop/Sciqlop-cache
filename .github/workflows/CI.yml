@@ -28,7 +28,9 @@ jobs:
 
   build_wheels:
     name: ${{ matrix.os }} ${{ matrix.CIBW_ARCHS }} wheels
-    runs-on: ${{ matrix.os }}
+    # Our Mac mini runners are the only ones in this group. The label alone also
+    # matches GitHub's machines, which cancel a job after an hour in their queue.
+    runs-on: ${{ matrix.os == 'macos-latest' && github.repository_owner == 'SciQLop' && fromJSON('{"group":"default","labels":"macos-latest"}') || matrix.os }}
     strategy:
       matrix:
         include:
@@ -125,7 +127,8 @@ jobs:
             python-version: 'pypy3.11'
           - os: windows-11-arm
             python-version: 'pypy3.12'
-    runs-on: ${{ matrix.os }}
+    # Like build_wheels.
+    runs-on: ${{ matrix.os == 'macos-latest' && github.repository_owner == 'SciQLop' && fromJSON('{"group":"default","labels":"macos-latest"}') || matrix.os }}
     steps:
       - name: Setup Python
         uses: actions/setup-python@v5
