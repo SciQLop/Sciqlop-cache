@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import io
 import pickle
 import struct
@@ -37,6 +38,16 @@ _EXT_NUMPY = 1
 _EXT_OBJECT = 2
 
 
+def _dtype_text(np: Any, dtype: Any) -> str:
+    return str(dtype) if dtype.fields is None else repr(np.lib.format.dtype_to_descr(dtype))
+
+
+def _dtype_from_text(np: Any, text: str) -> Any:
+    if text.startswith("["):  # a structured dtype: its field list
+        return np.lib.format.descr_to_dtype(ast.literal_eval(text))
+    return np.dtype(text)
+
+
 def _encode_numpy(obj: Any) -> Any:
     """msgspec form of a numpy array or scalar, or None if ``obj`` is neither."""
     try:
@@ -46,9 +57,11 @@ def _encode_numpy(obj: Any) -> Any:
     import msgspec.msgpack
 
     if isinstance(obj, np.ndarray):
+        if obj.dtype.hasobject or obj.dtype.kind == "T":  # tobytes() would store pointers
+            raise TypeError(f"Cannot serialize an array of dtype {obj.dtype}: its items are Python objects")
         order = "F" if obj.flags["F_CONTIGUOUS"] else "C"
         header = msgspec.msgpack.encode({
-            "dtype": str(obj.dtype),
+            "dtype": _dtype_text(np, obj.dtype),
             "shape": list(obj.shape),
             "order": order,
         })
@@ -70,7 +83,7 @@ def _decode_numpy(data: memoryview) -> Any:
     header_len = int.from_bytes(data[:4], "little")
     header = msgspec.msgpack.decode(data[4:4 + header_len])
     buf = bytes(data[4 + header_len:])
-    return np.frombuffer(buf, dtype=np.dtype(header["dtype"])).reshape(
+    return np.frombuffer(buf, dtype=_dtype_from_text(np, header["dtype"])).reshape(
         header["shape"], order=header.get("order", "C")
     )
 

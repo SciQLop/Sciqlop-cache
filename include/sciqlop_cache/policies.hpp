@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -22,7 +23,7 @@ inline constexpr bool has_policy_v = (std::is_same_v<Policy, Policies> || ...);
 
 struct WithExpiration
 {
-    static std::string where_valid() { return " AND (expire IS NULL OR expire > unixepoch('now'))"; }
+    static std::string where_valid(const std::string& now) { return " AND (expire IS NULL OR expire > " + now + ")"; }
     static std::string extra_columns() { return ", expire REAL DEFAULT NULL"; }
     static std::string extra_indexes()
     {
@@ -43,9 +44,26 @@ struct WithEviction
     std::mutex _uses_mtx;
     Uses _pending_uses;
 
+    // Microseconds since the epoch, or one more than the last value when the
+    // clock did not move (or went back). A plain counter ranked entries only
+    // within one process: each process counted from its own start, so an entry
+    // just read by a quiet process looked older than all those of a busy one.
+    std::size_t _next_seq()
+    {
+        const auto now = static_cast<std::size_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
+        auto last = _access_seq.load(std::memory_order_relaxed);
+        while (!_access_seq.compare_exchange_weak(last, std::max(now, last + 1),
+                                                  std::memory_order_relaxed))
+        {
+        }
+        return std::max(now, last + 1);
+    }
+
     void _note_use(const std::string& key)
     {
-        auto seq = _access_seq.fetch_add(1, std::memory_order_relaxed);
+        auto seq = _next_seq();
         std::lock_guard lock(_uses_mtx);
         _pending_uses[key] = seq;
     }
@@ -63,7 +81,7 @@ struct WithEviction
             _pending_uses[key] = std::max(_pending_uses[key], seq);
     }
 
-    static std::string where_valid() { return ""; }
+    static std::string where_valid(const std::string&) { return ""; }
     static std::string extra_columns()
     {
         return ", last_update REAL NOT NULL DEFAULT 0"
@@ -84,7 +102,7 @@ struct WithEviction
 
 struct WithTags
 {
-    static std::string where_valid() { return ""; }
+    static std::string where_valid(const std::string&) { return ""; }
     static std::string extra_columns() { return ", tag TEXT DEFAULT NULL"; }
     static std::string extra_indexes()
     {
@@ -100,7 +118,7 @@ struct WithStats
     std::atomic<uint64_t> _hits { 0 };
     std::atomic<uint64_t> _misses { 0 };
 
-    static std::string where_valid() { return ""; }
+    static std::string where_valid(const std::string&) { return ""; }
     static std::string extra_columns() { return ""; }
     static std::string extra_indexes() { return ""; }
     static std::string insert_columns() { return ""; }

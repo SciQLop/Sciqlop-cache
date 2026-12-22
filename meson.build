@@ -256,6 +256,14 @@ if not get_option('disable_python_wrapper')
         is_parallel : false,
         timeout : 120,
     )
+    foreach test_name:['test_store_integrity', 'test_python_semantics']
+        test(test_name, python3,
+            args:files('tests/python/@0@.py'.format(test_name)),
+            env : {'PYTHONPATH': meson.current_build_dir()},
+            is_parallel : false,
+            timeout : 120,
+        )
+    endforeach
     test('test_set_write_failure', python3,
         args:files('tests/python/test_set_write_failure.py'),
         env : {'PYTHONPATH': meson.current_build_dir()},

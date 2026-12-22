@@ -1,10 +1,12 @@
-from ._pysciqlop_cache import Cache as _Cache, Index as _Index, FanoutCache as _FanoutCache, FanoutIndex as _FanoutIndex, Timeout
+from ._pysciqlop_cache import Cache as _Cache, Index as _Index, FanoutCache as _FanoutCache, FanoutIndex as _FanoutIndex, Timeout, _quiesce_for_fork, _resume_after_fork, _with_shared_strings
 import atexit
 import base64
+import binascii
 import functools
 import hashlib
 import inspect
 import io
+import os
 import pickle
 import time
 import weakref
@@ -34,7 +36,7 @@ _MISSING = object()
 
 def _get_many(store, keys):
     keys = list(keys)
-    raw = store._get_many([k if type(k) is str else _encode_key(store, k) for k in keys])
+    raw = store._get_many([k if type(k) is str and k >= _PLAIN_STR else _encode_key(store, k) for k in keys])
     loads = store._serializer.loads
     return {k: loads(v if type(v) is bytes else v.memoryview())
             for k, v in zip(keys, raw) if v is not None}
@@ -47,7 +49,7 @@ def _encoded_items(store, items):
     ``items`` is a mapping or an iterable of (key, value) pairs, as for dict.update.
     """
     pairs = items.items() if hasattr(items, "items") else items
-    return [(k if type(k) is str else _encode_key(store, k), _encode_value(store._serializer, v))
+    return [(k if type(k) is str and k >= _PLAIN_STR else _encode_key(store, k), _encode_value(store._serializer, v))
             for k, v in pairs]
 _META_SERIALIZER = "serializer"
 _META_MAX_SIZE = "max_size"
@@ -97,17 +99,21 @@ __all__ = [
 # Keys that aren't str/int/float/bytes are pickled. A store whose serializer avoids
 # pickle decodes them with _PlainKeyUnpickler, so choosing msgspec keeps the whole
 # cache free of code-running unpickling.
-_KEY_MARK = "\x00"  # reserved prefix; a str key starting with it is not checked for on the hot path
+_KEY_MARK = "\x00"  # prefix of every encoded key, including str keys that start with it
+_PLAIN_STR = "\x01"  # str keys from here on are stored as they are (one cheap comparison)
+_ENCODED_KEYS = "encoded_keys"  # meta row: this store holds encoded keys
 
 
 def _typed_key(key):
+    if isinstance(key, str):
+        return "\x00s" + key
     if isinstance(key, int):  # bool included, like diskcache (True stores as 1)
         return f"\x00i{int(key)}"
     if isinstance(key, float):
         return "\x00f" + repr(key)
     if isinstance(key, bytes):
         return "\x00b" + key.decode("latin-1")
-    return "\x00p" + base64.b64encode(pickle.dumps(key, protocol=4)).decode("ascii")
+    return "\x00p" + binascii.b2a_base64(pickle.dumps(_with_shared_strings(key), 4), newline=False).decode("ascii")
 
 
 class _PlainKeyUnpickler(pickle.Unpickler):
@@ -135,6 +141,7 @@ def _load_plain_key(data):
 
 
 _KEY_DECODERS = {
+    "s": str,
     "i": int,
     "f": float,
     "b": lambda s: s.encode("latin-1"),
@@ -146,28 +153,82 @@ _PLAIN_KEY_DECODERS = {**_KEY_DECODERS, "p": lambda s: _load_plain_key(base64.b6
 def _decode_key(raw, decoders=_KEY_DECODERS):
     if raw[:1] != _KEY_MARK:
         return raw
-    return decoders[raw[1]](raw[2:])
+    decoder = decoders.get(raw[1:2])
+    # No decoder: a str key stored by v0.4.4 or older, which did not encode those.
+    return raw if decoder is None else decoder(raw[2:])
 
 
 def _encode_key(store, key):
-    if isinstance(key, str):
+    if isinstance(key, str) and key[:1] != _KEY_MARK:
         return key
     if not store._keys_encoded:
-        store.set_meta("encoded_keys", "1")
-        store._keys_encoded = True
+        _record_encoded_keys(store)
     return _typed_key(key)
 
 
+def _record_encoded_keys(store):
+    # Inside a transact() the record can still roll back, so it is only
+    # remembered for that transaction.
+    serial = store._txn_serial(_ENCODED_KEYS)
+    if serial and serial == store._encoded_in_txn:
+        return
+    store.set_meta(_ENCODED_KEYS, "1")
+    if serial:
+        store._encoded_in_txn = serial
+    else:
+        store._keys_encoded = True
+
+
+def _init_key_encoding(store):
+    store._encoded_in_txn = 0
+    store._keys_encoded = store.get_meta(_ENCODED_KEYS) is not None
+
+
 def _decode_keys(store, raw):
-    if store.get_meta("encoded_keys") is None:
+    if not store._keys_encoded and store.get_meta(_ENCODED_KEYS) is None:
         return raw
     decoders = _KEY_DECODERS if store._serializer.name.startswith("pickle") else _PLAIN_KEY_DECODERS
     decode = functools.partial(_decode_key, decoders=decoders)
     return [decode(k) for k in raw] if isinstance(raw, list) else map(decode, raw)
 
 
-def _meta_result(value, meta, expire_time, tag):
-    expire, t = meta if meta is not None else (None, None)
+def _incr(store, key, delta, default):
+    """Inside a transaction. The entry keeps its expiry and tag, like diskcache."""
+    value = store.get(key, _MISSING)
+    if value is _MISSING:
+        store.set(key, default + delta)
+        return default + delta
+    if type(key) is not str or key < _PLAIN_STR:
+        key = _encode_key(store, key)
+    store._overwrite_value(key, _encode_value(store._serializer, value + delta))
+    return value + delta
+
+
+def _edge_item(index, take, last):
+    """The first or last item, read with ``take`` (get or pop of the C++ store)."""
+    while True:
+        raw = index._edge_key(last)
+        if raw is None:
+            raise KeyError("empty")
+        value = take(raw)
+        if value is not None:  # else another thread or process removed it meanwhile
+            return _decode_keys(index, [raw])[0], index._serializer.loads(value.memoryview())
+
+
+def _setdefault(index, key, default=None):
+    """The value of ``key``, stored as ``default`` first if it is missing."""
+    while True:
+        value = index.get(key, _MISSING)
+        if value is not _MISSING:
+            return value
+        if index.add(key, default):
+            return default
+
+
+def _meta_result(serializer, found, default, expire_time, tag):
+    value, expire, t = (default, None, None) if found is None else found
+    if found is not None:
+        value = serializer.loads(value.memoryview())
     if expire_time and tag:
         return value, expire, t
     if expire_time:
@@ -179,7 +240,7 @@ _open_stores = weakref.WeakSet()
 
 
 def _memoize_key(serializer, base, args, kwargs, typed):
-    key_data = (args, tuple(sorted(kwargs.items())))
+    key_data = _with_shared_strings((args, tuple(sorted(kwargs.items())) if kwargs else ()))
     if typed:
         key_data += (
             tuple(type(a) for a in args),
@@ -262,6 +323,14 @@ def _close_open_stores():
         store.close()
 
 
+if hasattr(os, "register_at_fork"):
+    # os.fork() holds the GIL while the C++ fork handlers wait for each store; a
+    # thread inside a transact() needs the GIL to finish. This wait releases it.
+    os.register_at_fork(before=_quiesce_for_fork,
+                        after_in_parent=functools.partial(_resume_after_fork, False),
+                        after_in_child=functools.partial(_resume_after_fork, True))
+
+
 def _reject_disk(disk):
     if disk is not None:
         raise TypeError("disk= is not supported, use serializer= instead")
@@ -273,16 +342,28 @@ def _apply_max_blob_size(store, requested, disk_min_file_size=None):
     smallest value stored as a file, so it maps to one byte less."""
     if requested is None and disk_min_file_size is not None:
         requested = max(0, int(disk_min_file_size) - 1)
+    stored = store.get_meta(_META_MAX_BLOB_SIZE)
     if requested is None:
-        stored = store.get_meta(_META_MAX_BLOB_SIZE)
         if stored is None:
             return
         requested = int(stored)
     elif requested < 0:
         raise ValueError(f"max_blob_size must be >= 0, got {requested}")
-    else:
+    elif stored != str(requested):
         store.set_meta(_META_MAX_BLOB_SIZE, str(requested))
     store._set_max_blob_size(requested)
+
+
+def _apply_max_size(store, requested):
+    """An explicit max_size replaces the recorded one; without one the recorded
+    value applies (0 = unlimited when nothing is recorded)."""
+    stored = store.get_meta(_META_MAX_SIZE)
+    if requested is _SENTINEL:
+        requested = int(stored or 0)
+    if stored != str(requested):  # opening an unchanged store must not write
+        store.set_meta(_META_MAX_SIZE, str(requested))
+    if requested != 0:
+        store.set_max_cache_size(requested)
 
 
 def _reject_unknown_settings(cls_name, settings):
@@ -390,23 +471,10 @@ class Cache(_Cache):
             max_size = size_limit
         super().__init__(cache_path=path, max_size=0, timeout=600.0 if timeout is None else timeout)
         _open_stores.add(self)
-        self._keys_encoded = False
+        _init_key_encoding(self)
         self._serializer = _resolve_serializer(self, serializer)
         _apply_max_blob_size(self, max_blob_size, disk_min_file_size)
-        effective_max_size = self._resolve_max_size(max_size if max_size is not _SENTINEL else None)
-        if effective_max_size != 0:
-            super().set_max_cache_size(effective_max_size)
-
-    def _resolve_max_size(self, requested):
-        # An explicit max_size replaces the recorded one; without one the
-        # recorded value applies (0 = unlimited when nothing is recorded).
-        stored = super().get_meta(_META_MAX_SIZE)
-        if requested is None:
-            if stored is not None:
-                return int(stored)
-            requested = 0
-        super().set_meta(_META_MAX_SIZE, str(requested))
-        return requested
+        _apply_max_size(self, max_size)
 
     @property
     def serializer(self) -> Serializer:
@@ -434,7 +502,7 @@ class Cache(_Cache):
         Returns:
             True, like diskcache.
         """
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         if read:
             raise NotImplementedError("read=True (file handles) is not supported")
@@ -464,7 +532,7 @@ class Cache(_Cache):
             The value, or ``(value, expire_time)``, ``(value, tag)`` or
             ``(value, expire_time, tag)`` when asked for, like diskcache.
         """
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         if read or expire_time or tag:
             return self._get_meta(key, default, read, expire_time, tag)
@@ -476,11 +544,7 @@ class Cache(_Cache):
     def _get_meta(self, key, default, read, expire_time, tag):
         if read:
             raise NotImplementedError("read=True (file handles) is not supported")
-        value = super().get(key)
-        if value is None:
-            return _meta_result(default, None, expire_time, tag)
-        meta = self.expire_and_tag(key)
-        return _meta_result(self._serializer.loads(value.memoryview()), meta, expire_time, tag)
+        return _meta_result(self._serializer, self._get_with_meta(key), default, expire_time, tag)
 
     def pop(
         self,
@@ -494,21 +558,14 @@ class Cache(_Cache):
 
         ``expire_time`` and ``tag`` add the same metadata as :meth:`get`.
         """
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         if expire_time or tag:
-            return self._pop_meta(key, default, expire_time, tag)
+            return _meta_result(self._serializer, self._pop_with_meta(key), default, expire_time, tag)
         value = super().pop(key)
         if value is not None:
             return self._serializer.loads(value.memoryview())
         return default
-
-    def _pop_meta(self, key, default, expire_time, tag):
-        meta = self.expire_and_tag(key)
-        value = super().pop(key)
-        if value is None:
-            return _meta_result(default, None, expire_time, tag)
-        return _meta_result(self._serializer.loads(value.memoryview()), meta, expire_time, tag)
 
     def add(
         self,
@@ -526,7 +583,7 @@ class Cache(_Cache):
         Returns:
             True if the value was added, False if the key already existed.
         """
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         if read:
             raise NotImplementedError("read=True (file handles) is not supported")
@@ -550,7 +607,7 @@ class Cache(_Cache):
             True if the entry existed and had not expired. An expired entry is not
             brought back.
         """
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         if type(expire) in (int, float):
             expire = timedelta(seconds=expire)
@@ -558,13 +615,13 @@ class Cache(_Cache):
 
     def delete(self, key: AnyStr, retry: bool = False) -> bool:
         """Remove ``key``. Returns True if it was there."""
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().delete(key)
 
     def exists(self, key: AnyStr) -> bool:
         """True if ``key`` is stored and not expired."""
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().exists(key)
 
@@ -595,10 +652,7 @@ class Cache(_Cache):
         If the key does not exist, sets it to default + delta.
         """
         with self.transact():
-            value = self.get(key, default)
-            new_value = value + delta
-            self.set(key, new_value)
-        return new_value
+            return _incr(self, key, delta, default)
 
     def decr(self, key: AnyStr, delta: int = 1, default: int = 0, retry: bool = False) -> int:
         """Decrement a value in the cache by delta, returning the new value.
@@ -644,7 +698,7 @@ class Cache(_Cache):
         return lambda func: _memoize(self, func, expire, tag, typed, version_aware, ignore, key)
 
     def __getitem__(self, key: AnyStr):
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         value = super().get(key)
         if value is None:
@@ -659,7 +713,7 @@ class Cache(_Cache):
             raise KeyError(key)
 
     def __contains__(self, key: AnyStr) -> bool:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().exists(key)
 
@@ -685,8 +739,6 @@ class Cache(_Cache):
 
         ``expire`` (seconds) bounds how long a crashed holder can keep it.
         """
-        if type(key) is not str:
-            key = _encode_key(self, key)
         return Lock(self, key, expire=expire, tag=tag)
 
     def get_many(self, keys) -> dict:
@@ -745,7 +797,7 @@ class Index(_Index):
         effective_path = directory if directory is not None else (path if path is not None else ".index/")
         super().__init__(path=effective_path)
         _open_stores.add(self)
-        self._keys_encoded = False
+        _init_key_encoding(self)
         self._serializer = _resolve_serializer(self, serializer)
         _apply_max_blob_size(self, max_blob_size)
         for mapping in mappings:
@@ -759,13 +811,13 @@ class Index(_Index):
 
     def set(self, key: AnyStr, value: Any, retry: bool = False):
         """Store ``value`` under ``key``."""
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         super().set(key, _encode_value(self._serializer, value))
 
     def get(self, key: AnyStr, default=None, retry: bool = False) -> Any:
         """The value stored under ``key``, or ``default``."""
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         value = super().get(key)
         if value is not None:
@@ -776,7 +828,7 @@ class Index(_Index):
         """Remove ``key`` and return its value. Raises KeyError if it is missing,
         unless ``default`` is given.
         """
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         value = super().pop(key)
         if value is not None:
@@ -787,19 +839,19 @@ class Index(_Index):
 
     def add(self, key: AnyStr, value: Any, retry: bool = False) -> bool:
         """Store ``value`` only if ``key`` is absent. Returns True if it was added."""
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().add(key, _encode_value(self._serializer, value))
 
     def delete(self, key: AnyStr, retry: bool = False) -> bool:
         """Remove ``key``. Returns True if it was there."""
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().delete(key)
 
     def exists(self, key: AnyStr) -> bool:
         """True if ``key`` is stored."""
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().exists(key)
 
@@ -829,7 +881,7 @@ class Index(_Index):
         return self.incr(key, -delta, default, retry)
 
     def __getitem__(self, key: AnyStr):
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         value = super().get(key)
         if value is None:
@@ -837,7 +889,7 @@ class Index(_Index):
         return self._serializer.loads(value.memoryview())
 
     def __setitem__(self, key: AnyStr, value: Any):
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         super().set(key, _encode_value(self._serializer, value))
 
@@ -846,7 +898,7 @@ class Index(_Index):
             raise KeyError(key)
 
     def __contains__(self, key: AnyStr) -> bool:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().exists(key)
 
@@ -893,7 +945,7 @@ class Index(_Index):
         return False
 
     update = MutableMapping.update
-    setdefault = MutableMapping.setdefault
+    setdefault = _setdefault
 
     def items(self):
         """A view of the (key, value) pairs."""
@@ -905,17 +957,11 @@ class Index(_Index):
 
     def peekitem(self, last=True):
         """Order is key order, not insertion order (differs from diskcache)."""
-        keys = self.keys()
-        if not keys:
-            raise KeyError("empty")
-        k = keys[-1] if last else keys[0]
-        return k, self[k]
+        return _edge_item(self, super().get, last)
 
     def popitem(self, last=True):
         """Order is key order, not insertion order (differs from diskcache)."""
-        k, v = self.peekitem(last)
-        del self[k]
-        return k, v
+        return _edge_item(self, super().pop, last)
 
 
 class FanoutCache(_FanoutCache):
@@ -926,7 +972,7 @@ class FanoutCache(_FanoutCache):
         self,
         directory: str | None = None,
         shard_count: int = 8,
-        max_size: int = 0,
+        max_size: int | object = _SENTINEL,
         serializer: Serializer | None = None,
         *,
         cache_path: str | None = None,
@@ -942,15 +988,17 @@ class FanoutCache(_FanoutCache):
         _reject_unknown_settings("FanoutCache", settings)
         path = directory if directory is not None else (cache_path if cache_path is not None else ".cache/")
         effective_shard_count = shards if shards is not None else shard_count
-        effective_max_size = size_limit if size_limit is not None else max_size
+        if size_limit is not None:
+            max_size = size_limit
         super().__init__(
-            cache_path=path, shard_count=effective_shard_count, max_size=effective_max_size,
+            cache_path=path, shard_count=effective_shard_count, max_size=0,
             timeout=600.0 if timeout is None else timeout,
         )
         _open_stores.add(self)
-        self._keys_encoded = False
+        _init_key_encoding(self)
         self._serializer = _resolve_serializer(self, serializer)
         _apply_max_blob_size(self, max_blob_size, disk_min_file_size)
+        _apply_max_size(self, max_size)
 
     @property
     def serializer(self) -> Serializer:
@@ -965,7 +1013,7 @@ class FanoutCache(_FanoutCache):
         tag: Optional[str] = None,
         retry: bool = False,
     ):
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         if read:
             raise NotImplementedError("read=True (file handles) is not supported")
@@ -983,7 +1031,7 @@ class FanoutCache(_FanoutCache):
         tag: bool = False,
         retry: bool = False,
     ) -> Any:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         if read or expire_time or tag:
             return self._get_meta(key, default, read, expire_time, tag)
@@ -995,11 +1043,7 @@ class FanoutCache(_FanoutCache):
     def _get_meta(self, key, default, read, expire_time, tag):
         if read:
             raise NotImplementedError("read=True (file handles) is not supported")
-        value = super().get(key)
-        if value is None:
-            return _meta_result(default, None, expire_time, tag)
-        meta = self.expire_and_tag(key)
-        return _meta_result(self._serializer.loads(value.memoryview()), meta, expire_time, tag)
+        return _meta_result(self._serializer, self._get_with_meta(key), default, expire_time, tag)
 
     def pop(
         self,
@@ -1009,21 +1053,14 @@ class FanoutCache(_FanoutCache):
         tag: bool = False,
         retry: bool = False,
     ) -> Any:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         if expire_time or tag:
-            return self._pop_meta(key, default, expire_time, tag)
+            return _meta_result(self._serializer, self._pop_with_meta(key), default, expire_time, tag)
         value = super().pop(key)
         if value is not None:
             return self._serializer.loads(value.memoryview())
         return default
-
-    def _pop_meta(self, key, default, expire_time, tag):
-        meta = self.expire_and_tag(key)
-        value = super().pop(key)
-        if value is None:
-            return _meta_result(default, None, expire_time, tag)
-        return _meta_result(self._serializer.loads(value.memoryview()), meta, expire_time, tag)
 
     def add(
         self,
@@ -1034,7 +1071,7 @@ class FanoutCache(_FanoutCache):
         tag: Optional[str] = None,
         retry: bool = False,
     ) -> bool:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         if read:
             raise NotImplementedError("read=True (file handles) is not supported")
@@ -1056,19 +1093,19 @@ class FanoutCache(_FanoutCache):
             True if the entry existed and had not expired. An expired entry is not
             brought back.
         """
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         if type(expire) in (int, float):
             expire = timedelta(seconds=expire)
         return super().touch(key, expire=expire)
 
     def delete(self, key: AnyStr, retry: bool = False) -> bool:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().delete(key)
 
     def exists(self, key: AnyStr) -> bool:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().exists(key)
 
@@ -1086,16 +1123,13 @@ class FanoutCache(_FanoutCache):
 
     def incr(self, key: AnyStr, delta: int = 1, default: int = 0, retry: bool = False) -> int:
         with self.transact(key):
-            value = self.get(key, default)
-            new_value = value + delta
-            self.set(key, new_value)
-        return new_value
+            return _incr(self, key, delta, default)
 
     def decr(self, key: AnyStr, delta: int = 1, default: int = 0, retry: bool = False) -> int:
         return self.incr(key, -delta, default, retry)
 
     def __getitem__(self, key: AnyStr):
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         value = super().get(key)
         if value is None:
@@ -1110,7 +1144,7 @@ class FanoutCache(_FanoutCache):
             raise KeyError(key)
 
     def __contains__(self, key: AnyStr) -> bool:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().exists(key)
 
@@ -1134,8 +1168,6 @@ class FanoutCache(_FanoutCache):
         return lambda func: _memoize(self, func, expire, tag, typed, version_aware, ignore, key)
 
     def lock(self, key, expire=None, tag=None):
-        if type(key) is not str:
-            key = _encode_key(self, key)
         return Lock(self, key, expire=expire, tag=tag)
 
     def get_many(self, keys) -> dict:
@@ -1163,7 +1195,7 @@ class FanoutCache(_FanoutCache):
         Commits on success, rolls back on an exception. There are no cross-shard
         transactions.
         """
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return _TransactionContext(self, key)
 
@@ -1193,7 +1225,7 @@ class FanoutIndex(_FanoutIndex):
         effective_shard_count = shards if shards is not None else shard_count
         super().__init__(path=effective_path, shard_count=effective_shard_count)
         _open_stores.add(self)
-        self._keys_encoded = False
+        _init_key_encoding(self)
         self._serializer = _resolve_serializer(self, serializer)
         _apply_max_blob_size(self, max_blob_size)
         for mapping in mappings:
@@ -1205,12 +1237,12 @@ class FanoutIndex(_FanoutIndex):
         return self._serializer
 
     def set(self, key: AnyStr, value: Any, retry: bool = False):
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         super().set(key, _encode_value(self._serializer, value))
 
     def get(self, key: AnyStr, default=None, retry: bool = False) -> Any:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         value = super().get(key)
         if value is not None:
@@ -1218,7 +1250,7 @@ class FanoutIndex(_FanoutIndex):
         return default
 
     def pop(self, key: AnyStr, default=_MISSING, retry: bool = False) -> Any:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         value = super().pop(key)
         if value is not None:
@@ -1228,17 +1260,17 @@ class FanoutIndex(_FanoutIndex):
         return default
 
     def add(self, key: AnyStr, value: Any, retry: bool = False) -> bool:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().add(key, _encode_value(self._serializer, value))
 
     def delete(self, key: AnyStr, retry: bool = False) -> bool:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().delete(key)
 
     def exists(self, key: AnyStr) -> bool:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().exists(key)
 
@@ -1259,7 +1291,7 @@ class FanoutIndex(_FanoutIndex):
         return self.incr(key, -delta, default, retry)
 
     def __getitem__(self, key: AnyStr):
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         value = super().get(key)
         if value is None:
@@ -1267,7 +1299,7 @@ class FanoutIndex(_FanoutIndex):
         return self._serializer.loads(value.memoryview())
 
     def __setitem__(self, key: AnyStr, value: Any):
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         super().set(key, _encode_value(self._serializer, value))
 
@@ -1276,7 +1308,7 @@ class FanoutIndex(_FanoutIndex):
             raise KeyError(key)
 
     def __contains__(self, key: AnyStr) -> bool:
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return super().exists(key)
 
@@ -1314,7 +1346,7 @@ class FanoutIndex(_FanoutIndex):
         Commits on success, rolls back on an exception. There are no cross-shard
         transactions.
         """
-        if type(key) is not str:
+        if type(key) is not str or key < _PLAIN_STR:
             key = _encode_key(self, key)
         return _TransactionContext(self, key)
 
@@ -1325,7 +1357,7 @@ class FanoutIndex(_FanoutIndex):
         return False
 
     update = MutableMapping.update
-    setdefault = MutableMapping.setdefault
+    setdefault = _setdefault
 
     def items(self):
         return ItemsView(self)
@@ -1335,17 +1367,11 @@ class FanoutIndex(_FanoutIndex):
 
     def peekitem(self, last=True):
         """Order is key order, not insertion order (differs from diskcache)."""
-        keys = self.keys()
-        if not keys:
-            raise KeyError("empty")
-        k = keys[-1] if last else keys[0]
-        return k, self[k]
+        return _edge_item(self, super().get, last)
 
     def popitem(self, last=True):
         """Order is key order, not insertion order (differs from diskcache)."""
-        k, v = self.peekitem(last)
-        del self[k]
-        return k, v
+        return _edge_item(self, super().pop, last)
 
 
 MutableMapping.register(Index)

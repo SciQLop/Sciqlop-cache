@@ -396,6 +396,16 @@ public:
         return exists || ec;
     }
 
+    static constexpr std::size_t _uuid_length = 36;
+
+    // True for a name generate_random_filename() can produce.
+    [[nodiscard]] static bool is_value_file_name(const std::string& name)
+    {
+        return name.size() > _uuid_length + 1 && name[_uuid_length] == '-'
+            && name.find_first_not_of("0123456789", _uuid_length + 1) == std::string::npos;
+    }
+
+    // Not thread-safe: called under the store mutex.
     [[nodiscard]] inline std::string generate_random_filename()
     {
         // The pid suffix is structural uniqueness that does not depend on the
@@ -476,9 +486,16 @@ public:
     // dropped it, and callers turned that into a silent data loss).
     [[nodiscard]] inline std::filesystem::path store(const Payload auto& value)
     {
+        return store(value, [this] { return generate_random_filename(); });
+    }
+
+    // `next_name` lets a caller lock around the name generator only, and write
+    // the value itself without any lock.
+    [[nodiscard]] inline std::filesystem::path store(const Payload auto& value, auto&& next_name)
+    {
         for (int attempt = 0; attempt < 16; ++attempt)
         {
-            auto filename = generate_random_filename();
+            const std::string filename = next_name();
             auto rel_path = std::filesystem::path(filename.substr(0, 2))
                 / filename.substr(2, 2) / filename;
             if (_write_exclusive(_path / rel_path, value))

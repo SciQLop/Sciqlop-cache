@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,14 @@ inline std::uint64_t shard_hash_of(ShardHash hash, const std::string& key)
     return std::hash<std::string> {}(key);
 }
 
+inline std::size_t existing_shard_count(const std::filesystem::path& path, ShardHash hash)
+{
+    std::size_t count = 0;
+    while (std::filesystem::exists(path / shard_dir_name(hash, count)))
+        ++count;
+    return count;
+}
+
 template <typename StoreType>
 class FanoutStore
 {
@@ -73,19 +82,32 @@ public:
     FanoutStore(FanoutStore&&) = default;
     FanoutStore& operator=(FanoutStore&&) = default;
 
+    // An existing store keeps its number of shards, whatever `shard_count` says:
+    // keys are routed by it, so another one would look for them in other shards.
     explicit FanoutStore(const std::filesystem::path& path,
                          std::size_t shard_count = 8,
                          std::size_t max_size = 0,
                          int busy_timeout_ms = 600'000)
         : _hash { detect_shard_hash(path) }
     {
-        _shards.reserve(shard_count);
-        for (std::size_t i = 0; i < shard_count; ++i)
-        {
+        if (shard_count == 0)
+            throw std::invalid_argument("shard_count must be at least 1");
+        // Counted before the record is read: the record is written before the
+        // second shard is created, so without one, several shards mean a store
+        // older than the record, not one another process is creating.
+        const auto existing = existing_shard_count(path, _hash);
+        auto open_shard = [&](std::size_t i) {
             auto shard_path = path / shard_dir_name(_hash, i);
             std::filesystem::create_directories(shard_path);
             _shards.push_back(std::make_unique<StoreType>(shard_path, max_size, busy_timeout_ms));
-        }
+        };
+        open_shard(0);
+        // A single shard is a store older than the record only if it holds entries.
+        const bool unrecorded = existing > 1 || (existing == 1 && _shards[0]->count() > 0);
+        shard_count = std::stoul(_shards[0]->init_meta(
+            "fanout_shard_count", std::to_string(unrecorded ? existing : shard_count)));
+        for (std::size_t i = 1; i < shard_count; ++i)
+            open_shard(i);
     }
 
     [[nodiscard]] std::size_t shard_count() const { return _shards.size(); }
@@ -147,6 +169,18 @@ public:
         return _shard(key).pop(key);
     }
 
+    inline auto get_with_meta(const std::string& key)
+        requires requires(StoreType& s, const std::string& k) { s.get_with_meta(k); }
+    {
+        return _shard(key).get_with_meta(key);
+    }
+
+    inline auto pop_with_meta(const std::string& key)
+        requires requires(StoreType& s, const std::string& k) { s.pop_with_meta(k); }
+    {
+        return _shard(key).pop_with_meta(key);
+    }
+
     // --- set() overloads ---
 
     inline bool set(const std::string& key, const Payload auto& value)
@@ -173,6 +207,11 @@ public:
         return _shard(key).set(key, value, expire, tag);
     }
 
+    inline bool overwrite_value(const std::string& key, const Payload auto& value)
+    {
+        return _shard(key).overwrite_value(key, value);
+    }
+
     // --- set_many(): one transaction per shard. Shards share none, so a failing
     // batch may leave the items of shards already written. ---
 
@@ -181,7 +220,7 @@ public:
         _for_each_shard_batch(items, [](StoreType& shard, const auto& batch) { shard.set_many(batch); });
     }
 
-    void set_many(const auto& items, std::optional<std::chrono::seconds> expire,
+    void set_many(const auto& items, std::optional<std::chrono::duration<double>> expire,
                   const std::optional<std::string>& tag)
         requires requires(StoreType& s) { s.set_many(std::vector<std::pair<std::string, std::string>> {}, expire, tag); }
     {
@@ -247,6 +286,15 @@ public:
                        std::make_move_iterator(k.end()));
         });
         return all;
+    }
+
+    // The first or last key, in the order of keys(): shard after shard.
+    [[nodiscard]] std::optional<std::string> edge_key(bool last)
+    {
+        for (std::size_t i = 0; i < _shards.size(); ++i)
+            if (auto key = _shards[last ? _shards.size() - 1 - i : i]->edge_key(last))
+                return key;
+        return std::nullopt;
     }
 
     class KeyCursor
@@ -466,6 +514,12 @@ public:
     }
 
     // --- transact (scoped to shard for key) ---
+
+    // Of the shard holding the meta row `meta_key`.
+    [[nodiscard]] std::uint64_t txn_serial(const std::string& meta_key)
+    {
+        return _shard(meta_key).txn_serial();
+    }
 
     auto begin_user_transaction(const std::string& key)
     {

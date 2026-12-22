@@ -19,6 +19,7 @@ using namespace cpp_utils::io;
 class IMemoryView
 {
 public:
+    virtual ~IMemoryView() = default;
     virtual const char* data() const noexcept = 0;
     virtual size_t size() const noexcept = 0;
     virtual operator bool() const noexcept = 0;

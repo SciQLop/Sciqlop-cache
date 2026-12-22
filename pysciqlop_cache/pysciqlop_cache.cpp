@@ -14,6 +14,7 @@
 
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <span>
 #include <tuple>
 
@@ -204,12 +205,9 @@ inline void _set_many_impl(T& c, nb::handle items, OptDuration expire = std::nul
 {
     auto batch = _py_items(items);
     nb::gil_scoped_release release;
-    if constexpr (requires { c.set_many(batch, std::optional<std::chrono::seconds> {}, tag); })
+    if constexpr (requires { c.set_many(batch, std::optional<std::chrono::duration<double>> {}, tag); })
     {
-        std::optional<std::chrono::seconds> secs;
-        if (expire)
-            secs = std::chrono::duration_cast<std::chrono::seconds>(*expire);
-        c.set_many(batch, secs, tag);
+        c.set_many(batch, std::optional<std::chrono::duration<double>> { expire }, tag);
     }
     else
         c.set_many(batch);
@@ -282,6 +280,80 @@ inline bool _simple_add_item(T& s, const std::string& key, nb::handle value)
     PyPayload payload(value);
     nb::gil_scoped_release release;
     return payload.visit([&](const auto& data) { return s.add(key, data); });
+}
+
+static bool _is_text(nb::handle obj)
+{
+    return PyUnicode_CheckExact(obj.ptr()) || PyBytes_CheckExact(obj.ptr());
+}
+
+// True when no string has an equal twin and no tuple appears twice. Gives up
+// (false) past a few items: comparing each to all others would get slow.
+static bool _strings_already_shared(nb::handle obj, std::vector<nb::handle>& seen)
+{
+    const bool tuple = PyTuple_CheckExact(obj.ptr()) && PyTuple_GET_SIZE(obj.ptr()) > 0;
+    if (!tuple && !_is_text(obj))
+        return true;
+    for (nb::handle known : seen)
+        if (known.is(obj) ? tuple
+                          : !tuple && Py_TYPE(known.ptr()) == Py_TYPE(obj.ptr()) && known.equal(obj))
+            return false;
+    seen.push_back(obj);
+    if (!tuple)
+        return true;
+    for (nb::handle item : nb::borrow<nb::tuple>(obj))
+        if (seen.size() > 16 || !_strings_already_shared(item, seen))
+            return false;
+    return true;
+}
+
+static nb::object _share_strings(nb::handle obj, nb::dict& seen)
+{
+    if (_is_text(obj))
+    {
+        if (!seen.contains(obj))
+            seen[obj] = obj;
+        return seen[obj];
+    }
+    if (!PyTuple_CheckExact(obj.ptr()))
+        return nb::borrow(obj);
+    nb::list items;
+    for (nb::handle item : nb::borrow<nb::tuple>(obj))
+        items.append(_share_strings(item, seen));
+    return nb::steal(PySequence_Tuple(items.ptr()));
+}
+
+// pickle writes a repeated *object* as a reference, so equal tuples pickled
+// differently depending on how they were built: ("ab", "ab") with one string or
+// with two equal ones. Returns `obj` with its equal strings (and bytes) made one
+// object and its tuples separate ones, recursively. A tuple without repeats
+// pickles as before. In C++ because every tuple key goes through it.
+static nb::object with_shared_strings(nb::handle obj)
+{
+    std::vector<nb::handle> few;
+    few.reserve(20);
+    if (_strings_already_shared(obj, few))
+        return nb::borrow(obj);
+    nb::dict seen;
+    return _share_strings(obj, seen);
+}
+
+template <typename T>
+inline void _overwrite_value_impl(T& c, const std::string& key, nb::handle value)
+{
+    PyPayload payload(value);
+    nb::gil_scoped_release release;
+    payload.visit([&](const auto& data) { c.overwrite_value(key, data); });
+}
+
+// SQLite takes milliseconds in an int; a bigger float (inf included) would be
+// undefined behaviour, and turned into "don't wait".
+static int _timeout_ms(double seconds)
+{
+    if (!(seconds > 0))
+        return 0;
+    constexpr int max_ms = std::numeric_limits<int>::max();
+    return seconds < max_ms / 1000.0 ? static_cast<int>(seconds * 1000.0) : max_ms;
 }
 
 template <typename CursorType>
@@ -373,6 +445,13 @@ NB_MODULE(_pysciqlop_cache, m)
     m.def("compress_buffer", &compress_buffer, "src"_a, "typesize"_a, "min_ratio"_a,
           "blosc2 (lz4 + shuffle) bytes of src as a Buffer, or None if not worth it.");
 
+    m.def("_with_shared_strings", &with_shared_strings, "obj"_a,
+          "obj with equal strings inside tuples made one object, so equal keys pickle the same.");
+    m.def("_quiesce_for_fork", &quiesce_for_fork, nb::call_guard<nb::gil_scoped_release>(),
+          "Lock every open store, waiting for running transactions without the GIL.");
+    m.def("_resume_after_fork", &resume_after_fork, "in_child"_a,
+          "Undo _quiesce_for_fork() on either side of the fork.");
+
     bind_key_cursor<Cache::KeyCursor>(m, "CacheKeyCursor");
     bind_key_cursor<Index::KeyCursor>(m, "IndexKeyCursor");
     bind_key_cursor<FanoutCache::KeyCursor>(m, "FanoutCacheKeyCursor");
@@ -454,7 +533,7 @@ NB_MODULE(_pysciqlop_cache, m)
         .def(
             "__init__",
             [](Cache* self, const std::string& cache_path, size_t max_size, double timeout)
-            { new (self) Cache(cache_path, max_size, static_cast<int>(timeout * 1000.0)); },
+            { new (self) Cache(cache_path, max_size, _timeout_ms(timeout)); },
             "cache_path"_a = ".cache/", "max_size"_a = 0, "timeout"_a = 600.0)
         .def("count", &Cache::count, doc::count, nb::call_guard<nb::gil_scoped_release>())
         .def("__len__", &Cache::count, nb::call_guard<nb::gil_scoped_release>())
@@ -475,6 +554,14 @@ NB_MODULE(_pysciqlop_cache, m)
         .def("keys", &Cache::keys, nb::call_guard<nb::gil_scoped_release>())
         .def("iterkeys", &Cache::iterkeys, nb::keep_alive<0, 1>(),
              nb::call_guard<nb::gil_scoped_release>())
+        .def("_edge_key", &Cache::edge_key, nb::arg("last"), nb::call_guard<nb::gil_scoped_release>())
+        .def("_txn_serial", [](Cache& s, const std::string&) { return s.txn_serial(); }, nb::arg("meta_key"),
+             nb::call_guard<nb::gil_scoped_release>())
+        .def("_get_with_meta", &Cache::get_with_meta, nb::arg("key"),
+             nb::call_guard<nb::gil_scoped_release>())
+        .def("_pop_with_meta", &Cache::pop_with_meta, nb::arg("key"),
+             nb::call_guard<nb::gil_scoped_release>())
+        .def("_overwrite_value", _overwrite_value_impl<Cache>, nb::arg("key"), nb::arg("value"))
         .def("exists", &Cache::exists, doc::exists, nb::arg("key"),
              nb::call_guard<nb::gil_scoped_release>())
         .def("add", _add_item_impl<Cache>, nb::arg("key"), nb::arg("value"),
@@ -535,6 +622,9 @@ NB_MODULE(_pysciqlop_cache, m)
         .def("keys", &Index::keys, nb::call_guard<nb::gil_scoped_release>())
         .def("iterkeys", &Index::iterkeys, nb::keep_alive<0, 1>(),
              nb::call_guard<nb::gil_scoped_release>())
+        .def("_edge_key", &Index::edge_key, nb::arg("last"), nb::call_guard<nb::gil_scoped_release>())
+        .def("_txn_serial", [](Index& s, const std::string&) { return s.txn_serial(); }, nb::arg("meta_key"),
+             nb::call_guard<nb::gil_scoped_release>())
         .def("exists", &Index::exists, doc::exists, nb::arg("key"),
              nb::call_guard<nb::gil_scoped_release>())
         .def("add", _simple_add_item<Index>, nb::arg("key"), nb::arg("value"))
@@ -567,7 +657,7 @@ NB_MODULE(_pysciqlop_cache, m)
                std::size_t max_size, double timeout)
             {
                 new (self) FanoutCache(cache_path, shard_count, max_size,
-                                       static_cast<int>(timeout * 1000.0));
+                                       _timeout_ms(timeout));
             },
             "cache_path"_a = ".cache/", "shard_count"_a = 8, "max_size"_a = 0,
             "timeout"_a = 600.0)
@@ -590,6 +680,14 @@ NB_MODULE(_pysciqlop_cache, m)
         .def("keys", &FanoutCache::keys, nb::call_guard<nb::gil_scoped_release>())
         .def("iterkeys", &FanoutCache::iterkeys, nb::keep_alive<0, 1>(),
              nb::call_guard<nb::gil_scoped_release>())
+        .def("_edge_key", &FanoutCache::edge_key, nb::arg("last"), nb::call_guard<nb::gil_scoped_release>())
+        .def("_txn_serial", &FanoutCache::txn_serial, nb::arg("meta_key"),
+             nb::call_guard<nb::gil_scoped_release>())
+        .def("_get_with_meta", &FanoutCache::get_with_meta, nb::arg("key"),
+             nb::call_guard<nb::gil_scoped_release>())
+        .def("_pop_with_meta", &FanoutCache::pop_with_meta, nb::arg("key"),
+             nb::call_guard<nb::gil_scoped_release>())
+        .def("_overwrite_value", _overwrite_value_impl<FanoutCache>, nb::arg("key"), nb::arg("value"))
         .def("exists", &FanoutCache::exists, doc::exists, nb::arg("key"),
              nb::call_guard<nb::gil_scoped_release>())
         .def("add", _add_item_impl<FanoutCache>, nb::arg("key"), nb::arg("value"),
@@ -651,6 +749,9 @@ NB_MODULE(_pysciqlop_cache, m)
              nb::call_guard<nb::gil_scoped_release>())
         .def("keys", &FanoutIndex::keys, nb::call_guard<nb::gil_scoped_release>())
         .def("iterkeys", &FanoutIndex::iterkeys, nb::keep_alive<0, 1>(),
+             nb::call_guard<nb::gil_scoped_release>())
+        .def("_edge_key", &FanoutIndex::edge_key, nb::arg("last"), nb::call_guard<nb::gil_scoped_release>())
+        .def("_txn_serial", &FanoutIndex::txn_serial, nb::arg("meta_key"),
              nb::call_guard<nb::gil_scoped_release>())
         .def("exists", &FanoutIndex::exists, doc::exists, nb::arg("key"),
              nb::call_guard<nb::gil_scoped_release>())
