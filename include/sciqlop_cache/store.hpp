@@ -514,7 +514,8 @@ class _Store : private Policies..., private _ForkAware
             -- own autocheckpoint once the WAL exceeds 4000 pages (~16 MB)
             -- finishes the small remainder and lets the next transaction
             -- restart the WAL. Measured: WAL bounded at ~18 MB and flat
-            -- throughput vs an 8.9 GB WAL before.
+            -- throughput vs an 8.9 GB WAL before. A store that can start
+            -- again replaces both settings: _sync_only_checkpoints().
             PRAGMA wal_autocheckpoint=4000;
             PRAGMA cache_size=10000;
             PRAGMA temp_store=MEMORY;
@@ -632,7 +633,7 @@ class _Store : private Policies..., private _ForkAware
         " ('size', 'count', 'file_size', 'counters_v', 'schema_v');";
 
     // Keeps what it can read.
-    void _load_settings() noexcept
+    void _load_settings()
     {
         if constexpr (_disposable)
         {
@@ -747,9 +748,9 @@ class _Store : private Policies..., private _ForkAware
 
     // After an operation failed on a store in use: the next one starts it again.
     // Outside any transaction, under _mtx.
+    // If it can't, the store stays suspect and the next operation tries again.
     void _repair_open_database()
     {
-        (void)_db.take_suspicion();
         bool damaged = false;
         {
             _RepairLock lock(cache_path, _busy_timeout_ms);
@@ -1829,7 +1830,8 @@ public:
         _stop_checkpoint_thread();
         if constexpr (has_eviction)
         {
-            if (opened())
+            // Not if it would start a damaged store again: nobody will use it.
+            if (opened() && !_db.suspect())
                 _flush_uses();
         }
         storage->clear_mmap_cache();

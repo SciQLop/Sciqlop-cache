@@ -187,7 +187,8 @@ The background thread
 Each store runs a background thread that, about once per second:
 
 1. checkpoints the WAL without blocking writers (under heavy writes, the writer's own
-   automatic checkpoint keeps the WAL around 16 MB);
+   checkpoint keeps the WAL around 16 MB, unless several processes write nonstop to a
+   slow disk);
 2. writes out the reads recorded since the last tick (see below);
 3. deletes expired entries and, when ``max_size`` is exceeded, evicts the
    least-recently-used entries, 1000 per transaction so other writers get their turn;
@@ -203,7 +204,7 @@ second late, which only shifts the LRU order a little.
 Durability settings
 ===================
 
-Every connection runs with ``journal_mode=WAL``, ``synchronous=NORMAL``,
+Connections run with ``journal_mode=WAL``, ``synchronous=NORMAL``,
 ``wal_autocheckpoint=4000``, ``cache_size=10000``, ``temp_store=MEMORY``,
 ``mmap_size=256MB``, ``recursive_triggers=ON`` and a 600 s busy timeout.
 ``synchronous=NORMAL`` trades the durability of the very last transaction on a power
@@ -211,9 +212,11 @@ loss for much higher throughput. A process crash or a clean exit loses nothing.
 
 With ``NORMAL``, the first commit after each checkpoint still waits for the disk while it
 holds the write lock. ``Cache`` and ``FanoutCache`` skip that sync, so a busy disk doesn't
-make other processes wait. Their checkpoints still sync, without the lock. The price: a
+make other processes wait: they commit with ``synchronous=OFF``. Their checkpoints still
+sync, without the write lock, although other threads using the same store object may wait
+for the checkpoint of a big WAL. The price: a
 power cut within about a second of a checkpoint can damage the database, and the cache then
-starts again empty. ``Index`` and ``FanoutIndex`` keep every sync.
+starts again empty. ``Index`` and ``FanoutIndex`` keep ``NORMAL``.
 
 Tests
 =====

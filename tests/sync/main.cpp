@@ -18,6 +18,7 @@ using namespace std::chrono_literals;
 static std::mutex watched_mutex;
 static std::string watched_db; // empty: don't count
 static std::atomic<int> syncs { 0 }, syncs_under_the_lock { 0 };
+static std::atomic<int> sync_duration_ms { 0 };
 static thread_local int syncs_here = 0;
 static thread_local bool probing = false;
 
@@ -59,6 +60,7 @@ static int count_sync(long call, int fd)
             ++syncs_under_the_lock;
         probing = false;
     }
+    std::this_thread::sleep_for(std::chrono::milliseconds(sync_duration_ms));
     return static_cast<int>(syscall(call, fd));
 }
 
@@ -132,24 +134,35 @@ TEST_CASE("nor when it closes while others use the store")
     REQUIRE(syncs_under_the_lock == 0);
 }
 
-TEST_CASE("a WAL that can't restart doesn't make every write sync")
+TEST_CASE("on a slow disk, a WAL that can't restart doesn't make every write sync")
 {
     AutoCleanDirectory dir("sync");
     Cache cache(dir.path() / "c");
-    cache.set("k", std::string("v"));
-    // A reader that stays on an old snapshot keeps the WAL from restarting.
-    sqlite3* reader = nullptr;
-    REQUIRE(sqlite3_open((cache.path() / Cache::db_fname).c_str(), &reader) == SQLITE_OK);
-    REQUIRE(sqlite3_exec(reader, "BEGIN; SELECT * FROM cache;", nullptr, nullptr, nullptr) == SQLITE_OK);
-    for (int i = 0; i < 4000; ++i)
-        cache.set("k" + std::to_string(i), std::string(4000, 'v'));
+    // Writes during each checkpoint, so none of them finishes. Not a Cache, whose
+    // own checkpoints would get in the way.
+    std::atomic<bool> stop { false };
+    std::thread writer([&] {
+        sqlite3* db = nullptr;
+        sqlite3_open((cache.path() / Cache::db_fname).c_str(), &db);
+        sqlite3_exec(db, "PRAGMA wal_autocheckpoint=0; PRAGMA synchronous=OFF;", nullptr, nullptr, nullptr);
+        while (!stop)
+        {
+            sqlite3_exec(db, "INSERT OR REPLACE INTO meta VALUES ('x', random());", nullptr, nullptr, nullptr);
+            std::this_thread::sleep_for(1ms);
+        }
+        sqlite3_close(db);
+    });
     {
         Watch counting(cache);
-        for (int i = 0; i < 100; ++i)
-            cache.set("k", std::to_string(i));
-        REQUIRE(syncs_here < 10);
+        sync_duration_ms = 20;
+        for (int i = 0; i < 1000; ++i)
+            cache.set("k" + std::to_string(i), std::string(8000, 'v'));
+        sync_duration_ms = 0;
     }
-    sqlite3_close_v2(reader);
+    stop = true;
+    writer.join();
+    REQUIRE(syncs_here > 0);
+    REQUIRE(syncs_here < 50);
 }
 
 TEST_CASE("the checkpoint of a big WAL syncs")
