@@ -284,6 +284,37 @@ def drop_in_a_thread():
 os.register_at_fork(before=drop_in_a_thread)
 """)
 
+    def test_store_destroyed_by_the_forking_thread(self):
+        # After the library's own hook: a use after free, only sure to show under ASan.
+        self.run_script("""
+store = Cache(path)
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+assert os.waitpid(pid, 0)[1] == 0
+assert Cache(path).set("k", 1)
+""", before_import="""
+def drop():
+    global store
+    del store
+os.register_at_fork(before=drop)
+""")
+
+    def test_store_destroyed_by_a_hook_in_the_child(self):
+        self.run_script("""
+store = Cache(path)
+pid = os.fork()
+if pid == 0:
+    os._exit(0 if Cache(path).set("child", 1) else 3)
+assert os.waitpid(pid, 0)[1] == 0
+assert store.get("child") == 1
+""", before_import="""
+def drop():
+    global store
+    del store
+os.register_at_fork(after_in_child=drop)
+""")
+
     def test_failed_fork_leaves_the_store_usable(self):
         self.run_script("""
 import resource

@@ -151,7 +151,8 @@ inline void _after_fork(bool in_child)
     for (auto* s : _fork_registry())
         in_child ? s->_fork_child() : s->_fork_parent();
     _fork_registry_mutex().unlock();
-    if (_quiesced_by_handler())
+    // At once in the child: its mutexes are new, nothing is held any more.
+    if (in_child || _quiesced_by_handler())
         resume_after_fork(in_child);
 }
 
@@ -1510,6 +1511,9 @@ public:
         if (!_mtx.try_lock())
             wait_without_host_lock([this] { _mtx.lock(); });
         std::lock_guard<std::recursive_mutex> g(_mtx, std::adopt_lock);
+        // Or this is the forking thread: resume_after_fork() must not see us.
+        if (std::erase(_fork_held(), static_cast<_ForkAware*>(this)))
+            _mtx.unlock();
         try { close(); } catch (...) {}
     }
 
