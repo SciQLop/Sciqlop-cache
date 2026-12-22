@@ -97,7 +97,8 @@ What differs
 ============
 
 - ``Cache()`` without a directory uses ``./.cache/``, not a temporary directory.
-- A damaged database raises :class:`pysciqlop_cache.CorruptedError` (a
+- A damaged ``Cache`` starts again empty (see :doc:`concurrency`). When the damage shows in
+  a store already open, the operation raises :class:`pysciqlop_cache.CorruptedError` (a
   :class:`RuntimeError`), not ``sqlite3.DatabaseError``.
 - There is no default size limit (diskcache's is 1 GiB).
 - ``close()`` is a real, final shutdown, and ``with cache:`` does not call it. Using a

@@ -63,12 +63,25 @@ each store detects the fork and reopens its database connection in the child. A 
 opened before ``fork()`` is safe to use on both sides. ``os.fork()`` waits for the
 transactions other threads have open, and for stores they are opening.
 
-If a writer holds the database longer than ``timeout`` (600 s by default), the waiting
-call raises :class:`pysciqlop_cache.Timeout`.
+If another process or thread holds the database longer than ``timeout`` (600 s by
+default), the waiting call raises :class:`pysciqlop_cache.Timeout`. Threads of one process
+wait for each other at least a second, even with a shorter ``timeout``.
 
-A damaged database, or a file that is no database at all, raises
-:class:`pysciqlop_cache.CorruptedError`, when the store is opened or later. Waiting or
-trying again won't help. Deleting the folder is only safe if no other process uses it.
+Damaged database
+================
+
+A power cut or a failing disk can damage the database file.
+
+- ``Cache`` and ``FanoutCache`` start again empty when they are opened, in place, so other
+  processes can go on using the store. In a store that is already open, the operation that
+  finds the damage raises :class:`pysciqlop_cache.CorruptedError`, and the next one works.
+  Settings such as ``max_size`` are kept if they can still be read. A ``FanoutCache`` only
+  loses the damaged shards.
+- ``Index`` and ``FanoutIndex`` never throw entries away by themselves: they raise
+  ``CorruptedError`` every time. Deleting the folder is only safe if no other process uses it.
+
+If the very beginning of the file is damaged while another process has it open, opening a
+cache raises ``CorruptedError`` too, until that process closes it or finds the damage.
 
 Transactions
 ============

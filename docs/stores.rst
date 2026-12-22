@@ -69,7 +69,8 @@ Things to know:
 - ``transact(key)`` and ``lock(key)`` work on one shard. There are no cross-shard
   transactions.
 - Inside ``transact(key)``, only use keys of that shard. Two threads that each hold one shard
-  and then use the other's wait for each other forever, whatever the ``timeout``.
+  and then use the other's wait for each other, until one of them raises
+  :class:`pysciqlop_cache.Timeout`.
 - Whole-store operations (``len``, ``clear``, ``check``, iteration) visit every shard.
 
 For a single process, or a few writers, a plain ``Cache`` is simpler.
