@@ -246,8 +246,17 @@ class OpeningWaitsForALock(_TempStore):
         self.assertLess(time.monotonic() - begin, 5)
 
 
+_OPEN_AT = """
+import sys, time
+from pysciqlop_cache import Cache
+print("ready", flush=True)
+sys.stdin.readline()
+assert Cache(sys.argv[1], timeout=20).get("old") == 1
+"""
+
+
 class VeryOldStore(_TempStore):
-    def test_store_without_tags_is_upgraded(self):
+    def make_old(self):
         with contextlib.closing(Cache(self.dir)) as cache:
             cache.set("old", 1)
         with contextlib.closing(sqlite3.connect(self.dir + "/sciqlop-cache.db")) as db:
@@ -255,10 +264,24 @@ class VeryOldStore(_TempStore):
                 DELETE FROM meta WHERE key = 'schema_v';
                 DROP INDEX idx_cache_tag;
                 ALTER TABLE cache DROP COLUMN tag;""")
+
+    def test_store_without_tags_is_upgraded(self):
+        self.make_old()
         cache = self.open()
         self.assertEqual(cache.get("old"), 1)
         cache.set("new", 1, tag="t")
         self.assertEqual(cache.evict_tag("t"), 1)
+
+    def test_several_processes_upgrade_it_at_once(self):
+        self.make_old()
+        openers = [_python(_OPEN_AT, self.dir, stdin=subprocess.PIPE) for _ in range(6)]
+        for opener in openers:
+            self.addCleanup(opener.stdout.close)
+            self.addCleanup(opener.wait)
+            opener.stdout.readline()
+        for opener in openers:
+            opener.stdin.close()
+        self.assertEqual([opener.wait() for opener in openers], [0] * 6)
 
 
 class CorruptedDatabase(_TempStore):

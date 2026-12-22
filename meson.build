@@ -131,6 +131,15 @@ fork_safety_exe = executable(
 )
 test('fork_safety', fork_safety_exe, is_parallel: false, timeout: 120)
 
+if host_machine.system() != 'windows'
+    test('fork_unprotected', executable(
+        'test-fork_unprotected', 'tests/fork_unprotected/main.cpp',
+        include_directories: my_include,
+        dependencies:[catch_dep, sciqlop_cache_dep, sqlite3_dep],
+        install: false
+    ))
+endif
+
 bench_bgscan_exe = executable(
     'bench-bgscan', 'tests/bench_bgscan/main.cpp',
     include_directories: my_include,
