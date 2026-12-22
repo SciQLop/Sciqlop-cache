@@ -138,6 +138,12 @@ handlers:
   thread restarts, and the random generator for file names is reseeded. Without that,
   parent and children would generate the same file names.
 
+A thread inside a ``transact()`` block holds the store mutex and needs the GIL to finish.
+So in Python, the wait for running transactions happens just before the fork with the GIL
+released. ``os.fork()`` returns once they end. A child forked inside a ``transact()``
+block doesn't own that transaction: leaving the block there commits nothing, and the
+parent's transaction goes on. A store closed before the fork stays closed in the child.
+
 One-shot ``fork → work → exit`` patterns and long-lived forked worker pools are both
 covered by regression tests.
 
@@ -164,6 +170,9 @@ The design assumes crashes and races *will* happen, and makes them cheap:
 
 - **A crash in the middle of a write?** The row never committed, so it never pointed at
   the file. ``check()`` finds the orphaned file, and it doesn't count in ``volume()``.
+- **Is** ``check(fix=True)`` **safe while other processes write?** Yes. It looks at the
+  suspicious files a second time under the write lock before removing them, and leaves
+  value files younger than a minute alone: one may belong to a write in progress.
 - **A crash after a commit, before the trash is drained?** The trash entry is in the
   database. The next process's background thread finishes the job.
 - **A transient error never becomes data loss.** If a file exists but can't be opened
@@ -178,7 +187,7 @@ Each store runs a background thread that, about once per second:
    automatic checkpoint keeps the WAL around 16 MB);
 2. writes out the reads recorded since the last tick (see below);
 3. deletes expired entries and, when ``max_size`` is exceeded, evicts the
-   least-recently-used entries;
+   least-recently-used entries, 1000 per transaction so other writers get their turn;
 4. drains the trash table.
 
 With a ``max_size`` set, ``get()`` doesn't write the entry's last use to the database.
