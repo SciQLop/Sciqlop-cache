@@ -227,12 +227,13 @@ class PickleOOBSerializer:
         self.min_ratio = min_ratio
 
     def _stored(self, buffer: pickle.PickleBuffer) -> tuple[int, list[Any], int]:
-        # "B": PyPy's raw() keeps the item format, but sizes and slices are in bytes.
-        raw = buffer.raw().cast("B")
+        raw = buffer.raw()
         if self.compress and raw.nbytes >= self.MIN_COMPRESS_BUFFER:
             parts = compress_buffer(raw, memoryview(buffer).itemsize, self.min_ratio)
             if parts is not None:
-                return _CODEC_BLOSC2, [raw[slice(*p)] if isinstance(p, tuple) else p for p in parts], raw.nbytes
+                # PyPy's raw() keeps the item format, but the parts are in bytes.
+                as_bytes = raw.cast("B")
+                return _CODEC_BLOSC2, [as_bytes[slice(*p)] if isinstance(p, tuple) else p for p in parts], raw.nbytes
         return _CODEC_RAW, [raw], raw.nbytes
 
     def dumps_chunks(self, value: Any) -> bytes | list[Any]:
