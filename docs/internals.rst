@@ -226,16 +226,20 @@ Several processes that never pause
 SQLite can start the WAL again from its beginning only once all of it is copied to the
 database. While other processes write, a normal checkpoint never gets there, and the WAL
 grew by 150 MB per second with three of them. So when it passes 64 MB, a ``Cache``
-finishes the job in two steps:
+finishes the job in three steps:
 
 1. a normal checkpoint copies most of it and syncs, without the write lock;
 2. a second one takes the write lock and copies what was added meanwhile, without
-   syncing. That takes a few milliseconds.
+   syncing. That takes a few milliseconds;
+3. the database file is synced, without the lock.
+
+The WAL then usually stays around 70 MB, and can reach a few hundred for a moment when
+the second step fails.
 
 The second step waits for older reads to end, for 50 ms at most, and tries again 5 s
 later at the earliest. So the WAL still grows during one very long read, as with any
-SQLite database. ``Index`` and ``FanoutIndex`` skip the second step, since without a sync
-a power cut could damage them: there the WAL still grows while several processes write
+SQLite database. ``Index`` and ``FanoutIndex`` stop after the first step, since a
+power cut before the third could damage them: there the WAL still grows while several processes write
 without a pause.
 
 Tests

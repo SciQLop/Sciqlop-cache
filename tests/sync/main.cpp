@@ -4,6 +4,8 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <filesystem>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <sys/syscall.h>
@@ -21,6 +23,8 @@ static std::mutex watched_mutex;
 static std::string watched_db; // empty: don't count
 static std::atomic<int> syncs { 0 }, syncs_under_the_lock { 0 };
 static std::atomic<int> sync_duration_ms { 0 };
+static std::atomic<int> database_syncs { 0 };
+static std::function<void()> during_wal_sync; // set while no thread syncs
 static thread_local int syncs_here = 0;
 static thread_local bool probing = false;
 
@@ -51,8 +55,19 @@ static bool write_lock_stays_taken(const std::string& path)
     return taken;
 }
 
+static bool is_database(int fd)
+{
+    std::error_code ec;
+    return std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(fd), ec).filename()
+        == std::string(Cache::db_fname);
+}
+
 static int count_sync(long call, int fd)
 {
+    if (is_database(fd))
+        ++database_syncs;
+    else if (during_wal_sync)
+        during_wal_sync();
     if (const auto path = probing ? std::string {} : watched(); !path.empty())
     {
         probing = true;
@@ -188,6 +203,49 @@ TEST_CASE("the WAL starts again while several writers never pause")
     sync_duration_ms = 0;
     const auto wal = dir.path() / "c" / (std::string(Cache::db_fname) + "-wal");
     REQUIRE(std::filesystem::file_size(wal) < enough / 2);
+}
+
+// Runs SQL from other threads' checkpoints, like another process would.
+class OtherWriter
+{
+    std::mutex _mutex;
+    sqlite3* _db = nullptr;
+
+public:
+    explicit OtherWriter(const std::filesystem::path& db)
+    {
+        sqlite3_open(db.c_str(), &_db);
+        sqlite3_busy_timeout(_db, 5000);
+        sqlite3_exec(_db, "PRAGMA wal_autocheckpoint=0; PRAGMA synchronous=OFF;", nullptr, nullptr, nullptr);
+    }
+    ~OtherWriter() { sqlite3_close(_db); }
+    void write()
+    {
+        std::lock_guard lock(_mutex);
+        sqlite3_exec(_db, "INSERT OR REPLACE INTO meta VALUES ('x', random());", nullptr, nullptr, nullptr);
+    }
+};
+
+TEST_CASE("a WAL that starts again leaves a synced database behind")
+{
+    AutoCleanDirectory dir("sync");
+    Cache(dir.path() / "c").close();
+    OtherWriter other(dir.path() / "c" / Cache::db_fname);
+    // A checkpoint first syncs the WAL. A write at that time keeps it from reaching
+    // the end, so it never syncs the database itself.
+    during_wal_sync = [&] { other.write(); };
+    Cache cache(dir.path() / "c");
+    Watch counting(cache);
+    database_syncs = 0;
+    for (int i = 0; i < 25'000; ++i)
+        cache.set("k" + std::to_string(i % 500), std::string(8000, 'v'));
+    const int synced = database_syncs;
+    cache.close();
+    during_wal_sync = nullptr;
+    const auto wal = cache.path() / (std::string(Cache::db_fname) + "-wal");
+    REQUIRE(std::filesystem::file_size(wal) < 150'000'000); // of 200 MB: it did start again
+    REQUIRE(synced > 0);
+    REQUIRE(syncs_under_the_lock == 0);
 }
 
 TEST_CASE("the checkpoint of a big WAL syncs")

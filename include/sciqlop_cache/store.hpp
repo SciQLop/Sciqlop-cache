@@ -610,15 +610,28 @@ class _Store : private Policies..., private _ForkAware
     // While others write, a PASSIVE checkpoint never reaches the end of the WAL, so
     // no writer can start it again: it grew by 150 MB/s with 3 processes. A FULL one
     // takes the write lock to copy what they added meanwhile (a few ms). It doesn't
-    // sync: every writer would wait for the disk. With the lock it also waits for
-    // older reads to end: briefly, and rarely if one is long.
+    // sync: every writer would wait for the disk. We do it right after, since the
+    // WAL can now start again and no longer protects what was copied. With the lock
+    // it also waits for older reads to end: briefly, and rarely if one is long.
     static void _catch_up(sqlite3* db, _CheckpointState& state)
     {
         using namespace std::chrono_literals;
+        int rc = SQLITE_OK;
         state.busy.at_most(50ms, [&]() noexcept {
-            if (sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_FULL, nullptr, nullptr) != SQLITE_OK)
-                state.next_catch_up = _Clock::now() + 5s;
+            rc = sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_FULL, nullptr, nullptr);
         });
+        if (rc == SQLITE_OK)
+            _sync_database(db);
+        else
+            state.next_catch_up = _Clock::now() + 5s;
+    }
+
+    // Takes no lock.
+    static void _sync_database(sqlite3* db)
+    {
+        sqlite3_file* file = nullptr;
+        if (sqlite3_file_control(db, "main", SQLITE_FCNTL_FILE_POINTER, &file) == SQLITE_OK && file && file->pMethods)
+            file->pMethods->xSync(file, SQLITE_SYNC_NORMAL);
     }
 
     void _sync_only_checkpoints()
