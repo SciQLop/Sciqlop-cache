@@ -223,7 +223,7 @@ above 133 MB): repeated data can compress better than unique data of that size. 
 three store values with pickle protocol 5. diskcache and the default serializer keep
 the array bytes inside the pickle; :class:`~pysciqlop_cache.PickleOOBSerializer` stores
 them next to it, compressed when that pays off (see :doc:`serializers`). Median of
-three runs (five for threads); the datasets are downloaded on first use (~1.6 GB).
+three runs; the datasets are downloaded on first use (~1.6 GB).
 
 A plain 25 MB file write takes 3.1 ms on this disk's page cache and 9.5 ms on
 ``tmpfs``, which is why these runs don't use a RAM filesystem (see the top of this
@@ -233,24 +233,25 @@ comes after.
 .. image:: ../benchmark/arrays_chart.png
     :alt: get, set and disk use vs value size for five datasets: diskcache, pickle, pickle-oob (Linux, AMD Ryzen 7 5800X)
 
-- **Writes:** pickle-oob is the fastest from a few MB up on images, tables, fields and
-  noise, up to 10x: 1 GB of images in 0.13 s, against 1.3 s for the default serializer
-  and 1.4 s for diskcache. The arrays go to disk with no copy into a pickle buffer. The
-  sensor data is the exception: pickle-oob writes it slower than the default serializer
-  (1 GB: 2.0 s vs 1.3 s), see the next point.
+- **Writes:** pickle-oob is the fastest from 25 MB up on images, tables, fields and
+  noise, up to 12x the default serializer: 1 GB of images in 0.12 s, against 0.98 s, and
+  1.4 s for diskcache. The arrays go to disk with no copy into a pickle buffer. The
+  sensor data is the exception (1 GB: 1.9 s vs 1.2 s), see below.
 - **Disk:** what compresses is what has structure: simulation fields (6x up to 100 MB),
-  time axes (noise: 29 % saved, all of it from the time axis), tables (23 %). Images and
-  the sensor's float64 channels barely compress. The chart was made with version 0.4,
-  which decided per array: a 1 GB value of ten Hurricane fields was compressed, then
-  stored raw because it didn't shrink 2x as a whole. Since 0.5 each 16 MiB piece is
-  compressed or not on its own: that value takes 26 % less disk and is written in 0.14 s
-  instead of 0.70 s.
+  tables (about half), time axes (noise: 29 % saved, all of it from the time axis).
+  Images don't. Each 16 MiB piece of an array is compressed only if it shrinks at least
+  2x, so the bigger fields values, which mix fields that compress and fields that don't,
+  save 44 % at 400 MB and 26 % at 1 GB.
 - **Reads, one thread:** below a few MB the default serializer is the fastest: the
   benchmark reads the same key again, and SciQLop Cache keeps the last loaded files open,
   so only unpickling is left. From 100 MB, pickle-oob is the fastest on every dataset but
-  the sensor one, 2.2x to 4.9x the default serializer (1 GB of images: 0.14 s, vs 0.59 s,
-  and 0.49 s for diskcache). From 100 MB the default serializer reads slower than
+  the sensor one, 2.7x to 4.6x the default serializer (1 GB of images: 0.12 s, vs 0.57 s,
+  and 0.48 s for diskcache). From 100 MB the default serializer reads slower than
   diskcache: its copy into the pickle runs with the GIL held.
+- **The sensor data** is a slice of a bigger column-ordered array, so its bytes aren't
+  contiguous in memory. numpy then keeps them inside the pickle, and pickle-oob can
+  neither compress them nor skip the copies. Storing ``values.copy(order="K")`` instead
+  avoids that: the 400 MB value takes 51 % on disk instead of 89 %.
 - **Very large reads and huge pages:** a decoded array is fresh memory, and numpy asks
   the kernel for 2 MB pages for it. When free memory is fragmented, the kernel tries to
   compact it on every page fault, fails, and falls back to 4 KB pages: with 24 GB of
@@ -264,11 +265,11 @@ keys:
 .. image:: ../benchmark/arrays_chart_threads.png
     :alt: get and set throughput vs threads on Hurricane ISABEL fields (Linux, AMD Ryzen 7 5800X)
 
-- **Reads:** pickle-oob copies array bytes without the GIL: 7.2 GB/s on one thread,
-  10 GB/s on 16, against 2.1 to 8.3 GB/s for diskcache (its file reads release the GIL)
-  and 2.2 to 3.3 GB/s for the default serializer (it copies with the GIL held).
+- **Reads:** pickle-oob copies array bytes without the GIL: 6.9 GB/s on one thread,
+  10 GB/s on 16, against 2.2 to 8.1 GB/s for diskcache (its file reads release the GIL)
+  and 2.1 to 3.2 GB/s for the default serializer (it copies with the GIL held).
 - **Writes:** SQLite takes one writer at a time, so no library scales. pickle-oob
-  sustains about 10 GB/s, because these fields compress 6x; the others stay below
+  sustains 12 to 15 GB/s, because these fields compress 6x; the others stay below
   2 GB/s.
 
 On the Apple M2, an older version of this benchmark (random noise only, up to 100 MB)

@@ -1,391 +1,391 @@
 dataset,backend,sweep,operation,x,value
+images,diskcache,size,set,101376,0.3067
+images,diskcache,size,get,101376,0.0350
 images,diskcache,size,disk,101376,0.1015
+images,sciqlop pickle,size,set,101376,0.1591
+images,sciqlop pickle,size,get,101376,0.0098
 images,sciqlop pickle,size,disk,101376,0.1015
+images,sciqlop pickle-oob,size,set,101376,0.1729
+images,sciqlop pickle-oob,size,get,101376,0.0130
 images,sciqlop pickle-oob,size,disk,101376,0.1015
+images,diskcache,size,set,399360,0.4853
+images,diskcache,size,get,399360,0.0477
 images,diskcache,size,disk,399360,0.3995
+images,sciqlop pickle,size,set,399360,0.2098
+images,sciqlop pickle,size,get,399360,0.0187
 images,sciqlop pickle,size,disk,399360,0.3995
+images,sciqlop pickle-oob,size,set,399360,0.2306
+images,sciqlop pickle-oob,size,get,399360,0.0211
 images,sciqlop pickle-oob,size,disk,399360,0.3995
+images,diskcache,size,set,1600512,1.1255
+images,diskcache,size,get,1600512,0.1053
 images,diskcache,size,disk,1600512,1.6007
+images,sciqlop pickle,size,set,1600512,0.3248
+images,sciqlop pickle,size,get,1600512,0.0501
 images,sciqlop pickle,size,disk,1600512,1.6007
+images,sciqlop pickle-oob,size,set,1600512,0.3621
+images,sciqlop pickle-oob,size,get,1600512,0.0527
 images,sciqlop pickle-oob,size,disk,1600512,1.6007
+images,diskcache,size,set,6300672,3.4408
+images,diskcache,size,get,6300672,0.2362
 images,diskcache,size,disk,6300672,6.3008
+images,sciqlop pickle,size,set,6300672,0.8308
+images,sciqlop pickle,size,get,6300672,0.1371
 images,sciqlop pickle,size,disk,6300672,6.3008
+images,sciqlop pickle-oob,size,set,6300672,0.8362
+images,sciqlop pickle-oob,size,get,6300672,0.1877
 images,sciqlop pickle-oob,size,disk,6300672,6.3008
+images,diskcache,size,set,24999936,24.7064
+images,diskcache,size,get,24999936,2.2635
 images,diskcache,size,disk,24999936,25.0001
+images,sciqlop pickle,size,set,24999936,14.4022
+images,sciqlop pickle,size,get,24999936,2.1040
 images,sciqlop pickle,size,disk,24999936,25.0001
+images,sciqlop pickle-oob,size,set,24999936,3.2216
+images,sciqlop pickle-oob,size,get,24999936,2.1676
 images,sciqlop pickle-oob,size,disk,24999936,25.0001
+images,diskcache,size,set,99999744,138.8080
+images,diskcache,size,get,99999744,45.3680
 images,diskcache,size,disk,99999744,99.9999
+images,sciqlop pickle,size,set,99999744,96.1747
+images,sciqlop pickle,size,get,99999744,52.3604
 images,sciqlop pickle,size,disk,99999744,99.9999
+images,sciqlop pickle-oob,size,set,99999744,12.0363
+images,sciqlop pickle-oob,size,get,99999744,12.9284
 images,sciqlop pickle-oob,size,disk,99999744,99.9999
+images,diskcache,size,set,399998976,568.1936
+images,diskcache,size,get,399998976,184.5298
 images,diskcache,size,disk,399998976,399.9991
+images,sciqlop pickle,size,set,399998976,386.7844
+images,sciqlop pickle,size,get,399998976,218.6155
 images,sciqlop pickle,size,disk,399998976,399.9991
+images,sciqlop pickle-oob,size,set,399998976,45.8209
+images,sciqlop pickle-oob,size,get,399998976,50.0451
 images,sciqlop pickle-oob,size,disk,399998976,399.9991
+images,diskcache,size,set,1000000512,1421.5975
+images,diskcache,size,get,1000000512,477.2757
 images,diskcache,size,disk,1000000512,1000.0007
+images,sciqlop pickle,size,set,1000000512,982.7958
+images,sciqlop pickle,size,get,1000000512,571.5354
 images,sciqlop pickle,size,disk,1000000512,1000.0007
+images,sciqlop pickle-oob,size,set,1000000512,116.2629
+images,sciqlop pickle-oob,size,get,1000000512,124.2903
 images,sciqlop pickle-oob,size,disk,1000000512,1000.0007
-images,diskcache,size,get,101376,0.0407
-images,sciqlop pickle,size,get,101376,0.0103
-images,sciqlop pickle-oob,size,get,101376,0.0151
-images,diskcache,size,get,399360,0.0530
-images,sciqlop pickle,size,get,399360,0.0194
-images,sciqlop pickle-oob,size,get,399360,0.0225
-images,diskcache,size,get,1600512,0.0971
-images,sciqlop pickle,size,get,1600512,0.0404
-images,sciqlop pickle-oob,size,get,1600512,0.0481
-images,diskcache,size,get,6300672,0.2190
-images,sciqlop pickle,size,get,6300672,0.1345
-images,sciqlop pickle-oob,size,get,6300672,0.1441
-images,diskcache,size,get,24999936,2.1996
-images,sciqlop pickle,size,get,24999936,1.9561
-images,sciqlop pickle-oob,size,get,24999936,2.0038
-images,diskcache,size,get,99999744,43.6206
-images,sciqlop pickle,size,get,99999744,54.4086
-images,sciqlop pickle-oob,size,get,99999744,13.4287
-images,diskcache,size,get,399998976,179.9824
-images,sciqlop pickle,size,get,399998976,215.7933
-images,sciqlop pickle-oob,size,get,399998976,52.0934
-images,diskcache,size,get,1000000512,487.3412
-images,sciqlop pickle,size,get,1000000512,587.3663
-images,sciqlop pickle-oob,size,get,1000000512,138.6908
-images,diskcache,size,set,101376,0.3936
-images,sciqlop pickle,size,set,101376,0.1869
-images,sciqlop pickle-oob,size,set,101376,0.1963
-images,diskcache,size,set,399360,0.5590
-images,sciqlop pickle,size,set,399360,0.2243
-images,sciqlop pickle-oob,size,set,399360,0.2479
-images,diskcache,size,set,1600512,1.3931
-images,sciqlop pickle,size,set,1600512,0.3527
-images,sciqlop pickle-oob,size,set,1600512,0.3880
-images,diskcache,size,set,6300672,3.5914
-images,sciqlop pickle,size,set,6300672,0.8425
-images,sciqlop pickle-oob,size,set,6300672,0.7944
-images,diskcache,size,set,24999936,25.7398
-images,sciqlop pickle,size,set,24999936,14.3970
-images,sciqlop pickle-oob,size,set,24999936,3.4604
-images,diskcache,size,set,99999744,137.1245
-images,sciqlop pickle,size,set,99999744,95.9179
-images,sciqlop pickle-oob,size,set,99999744,12.2974
-images,diskcache,size,set,399998976,565.2264
-images,sciqlop pickle,size,set,399998976,384.1970
-images,sciqlop pickle-oob,size,set,399998976,50.6463
-images,diskcache,size,set,1000000512,1438.5232
-images,sciqlop pickle,size,set,1000000512,1344.9632
-images,sciqlop pickle-oob,size,set,1000000512,128.1430
+table,diskcache,size,set,100101,0.4084
+table,diskcache,size,get,100101,0.1420
 table,diskcache,size,disk,100101,0.1019
+table,sciqlop pickle,size,set,100101,0.2383
+table,sciqlop pickle,size,get,100101,0.0991
 table,sciqlop pickle,size,disk,100101,0.1019
+table,sciqlop pickle-oob,size,set,100101,0.2617
+table,sciqlop pickle-oob,size,get,100101,0.1039
 table,sciqlop pickle-oob,size,disk,100101,0.1020
+table,diskcache,size,set,400290,0.6447
+table,diskcache,size,get,400290,0.1544
 table,diskcache,size,disk,400290,0.4021
+table,sciqlop pickle,size,set,400290,0.2876
+table,sciqlop pickle,size,get,400290,0.1194
 table,sciqlop pickle,size,disk,400290,0.4021
+table,sciqlop pickle-oob,size,set,400290,0.3039
+table,sciqlop pickle-oob,size,get,400290,0.1203
 table,sciqlop pickle-oob,size,disk,400290,0.4022
+table,diskcache,size,set,1600764,1.4957
+table,diskcache,size,get,1600764,0.2636
 table,diskcache,size,disk,1600764,1.6026
+table,sciqlop pickle,size,set,1600764,0.4814
+table,sciqlop pickle,size,get,1600764,0.1668
 table,sciqlop pickle,size,disk,1600764,1.6026
-table,sciqlop pickle-oob,size,disk,1600764,1.4331
+table,sciqlop pickle-oob,size,set,1600764,0.7380
+table,sciqlop pickle-oob,size,get,1600764,0.3485
+table,sciqlop pickle-oob,size,disk,1600764,0.8759
+table,diskcache,size,set,6302409,5.0893
+table,diskcache,size,get,6302409,0.4338
 table,diskcache,size,disk,6302409,6.3043
+table,sciqlop pickle,size,set,6302409,1.3790
+table,sciqlop pickle,size,get,6302409,0.2883
 table,sciqlop pickle,size,disk,6302409,6.3043
-table,sciqlop pickle-oob,size,disk,6302409,5.0618
+table,sciqlop pickle-oob,size,set,6302409,1.6472
+table,sciqlop pickle-oob,size,get,6302409,1.0945
+table,sciqlop pickle-oob,size,disk,6302409,2.9238
+table,diskcache,size,set,25008879,30.4533
+table,diskcache,size,get,25008879,2.1536
 table,diskcache,size,disk,25008879,25.0108
+table,sciqlop pickle,size,set,25008879,18.5189
+table,sciqlop pickle,size,get,25008879,1.9807
 table,sciqlop pickle,size,disk,25008879,25.0108
-table,sciqlop pickle-oob,size,disk,25008879,19.4472
+table,sciqlop pickle-oob,size,set,25008879,6.6562
+table,sciqlop pickle-oob,size,get,25008879,3.1079
+table,sciqlop pickle-oob,size,disk,25008879,11.0916
+table,diskcache,size,set,100035402,124.6352
+table,diskcache,size,get,100035402,26.5574
 table,diskcache,size,disk,100035402,100.0373
+table,sciqlop pickle,size,set,100035402,74.4368
+table,sciqlop pickle,size,get,100035402,35.6592
 table,sciqlop pickle,size,disk,100035402,100.0373
-table,sciqlop pickle-oob,size,disk,100035402,76.9272
+table,sciqlop pickle-oob,size,set,100035402,43.7301
+table,sciqlop pickle-oob,size,get,100035402,12.9249
+table,sciqlop pickle-oob,size,disk,100035402,43.1768
+table,diskcache,size,set,400220385,561.0020
+table,diskcache,size,get,400220385,166.7617
 table,diskcache,size,disk,400220385,400.4844
+table,sciqlop pickle,size,set,400220385,336.0381
+table,sciqlop pickle,size,get,400220385,221.9871
 table,sciqlop pickle,size,disk,400220385,400.4844
-table,sciqlop pickle-oob,size,disk,400220385,307.2086
+table,sciqlop pickle-oob,size,set,400220385,186.5885
+table,sciqlop pickle-oob,size,get,400220385,74.1495
+table,sciqlop pickle-oob,size,disk,400220385,201.7628
+table,diskcache,size,set,1000249291,1514.0464
+table,diskcache,size,get,1000249291,420.0379
 table,diskcache,size,disk,1000249291,1000.9158
+table,sciqlop pickle,size,set,1000249291,837.9244
+table,sciqlop pickle,size,get,1000249291,520.4499
 table,sciqlop pickle,size,disk,1000249291,1000.9158
-table,sciqlop pickle-oob,size,disk,1000249291,767.4148
-table,diskcache,size,get,100101,0.1514
-table,sciqlop pickle,size,get,100101,0.1125
-table,sciqlop pickle-oob,size,get,100101,0.1130
-table,diskcache,size,get,400290,0.1747
-table,sciqlop pickle,size,get,400290,0.1404
-table,sciqlop pickle-oob,size,get,400290,0.1473
-table,diskcache,size,get,1600764,0.2724
-table,sciqlop pickle,size,get,1600764,0.1740
-table,sciqlop pickle-oob,size,get,1600764,0.2429
-table,diskcache,size,get,6302409,0.4612
-table,sciqlop pickle,size,get,6302409,0.2621
-table,sciqlop pickle-oob,size,get,6302409,0.5338
-table,diskcache,size,get,25008879,2.4091
-table,sciqlop pickle,size,get,25008879,2.0027
-table,sciqlop pickle-oob,size,get,25008879,2.6578
-table,diskcache,size,get,100035402,28.1390
-table,sciqlop pickle,size,get,100035402,36.7414
-table,sciqlop pickle-oob,size,get,100035402,16.6161
-table,diskcache,size,get,400220385,183.7472
-table,sciqlop pickle,size,get,400220385,237.5598
-table,sciqlop pickle-oob,size,get,400220385,75.5501
-table,diskcache,size,get,1000249291,463.9287
-table,sciqlop pickle,size,get,1000249291,561.5973
-table,sciqlop pickle-oob,size,get,1000249291,191.4988
-table,diskcache,size,set,100101,0.5128
-table,sciqlop pickle,size,set,100101,0.2819
-table,sciqlop pickle-oob,size,set,100101,0.3098
-table,diskcache,size,set,400290,0.7664
-table,sciqlop pickle,size,set,400290,0.3273
-table,sciqlop pickle-oob,size,set,400290,0.3681
-table,diskcache,size,set,1600764,1.6332
-table,sciqlop pickle,size,set,1600764,0.4965
-table,sciqlop pickle-oob,size,set,1600764,0.6495
-table,diskcache,size,set,6302409,5.0017
-table,sciqlop pickle,size,set,6302409,2.0556
-table,sciqlop pickle-oob,size,set,6302409,1.3110
-table,diskcache,size,set,25008879,32.0268
-table,sciqlop pickle,size,set,25008879,19.0775
-table,sciqlop pickle-oob,size,set,25008879,6.7073
-table,diskcache,size,set,100035402,130.7596
-table,sciqlop pickle,size,set,100035402,76.7316
-table,sciqlop pickle-oob,size,set,100035402,46.4563
-table,diskcache,size,set,400220385,590.3800
-table,sciqlop pickle,size,set,400220385,363.5574
-table,sciqlop pickle-oob,size,set,400220385,210.2182
-table,diskcache,size,set,1000249291,1611.2576
-table,sciqlop pickle,size,set,1000249291,904.9778
-table,sciqlop pickle-oob,size,set,1000249291,533.0312
+table,sciqlop pickle-oob,size,set,1000249291,454.2099
+table,sciqlop pickle-oob,size,get,1000249291,193.8722
+table,sciqlop pickle-oob,size,disk,1000249291,484.7131
+fields,diskcache,size,set,100000,0.2763
+fields,diskcache,size,get,100000,0.0358
 fields,diskcache,size,disk,100000,0.1001
+fields,sciqlop pickle,size,set,100000,0.1606
+fields,sciqlop pickle,size,get,100000,0.0099
 fields,sciqlop pickle,size,disk,100000,0.1001
+fields,sciqlop pickle-oob,size,set,100000,0.1706
+fields,sciqlop pickle-oob,size,get,100000,0.0139
 fields,sciqlop pickle-oob,size,disk,100000,0.1002
+fields,diskcache,size,set,400000,0.3228
+fields,diskcache,size,get,400000,0.0495
 fields,diskcache,size,disk,400000,0.4001
+fields,sciqlop pickle,size,set,400000,0.2241
+fields,sciqlop pickle,size,get,400000,0.0191
 fields,sciqlop pickle,size,disk,400000,0.4001
+fields,sciqlop pickle-oob,size,set,400000,0.1200
+fields,sciqlop pickle-oob,size,get,400000,0.0305
 fields,sciqlop pickle-oob,size,disk,400000,0.0000
+fields,diskcache,size,set,1600000,0.6404
+fields,diskcache,size,get,1600000,0.0902
 fields,diskcache,size,disk,1600000,1.6001
+fields,sciqlop pickle,size,set,1600000,0.3869
+fields,sciqlop pickle,size,get,1600000,0.0506
 fields,sciqlop pickle,size,disk,1600000,1.6001
+fields,sciqlop pickle-oob,size,set,1600000,0.1904
+fields,sciqlop pickle-oob,size,get,1600000,0.0839
 fields,sciqlop pickle-oob,size,disk,1600000,0.0082
+fields,diskcache,size,set,6300000,2.4574
+fields,diskcache,size,get,6300000,0.2964
 fields,diskcache,size,disk,6300000,6.3001
+fields,sciqlop pickle,size,set,6300000,0.9601
+fields,sciqlop pickle,size,get,6300000,0.1945
 fields,sciqlop pickle,size,disk,6300000,6.3001
+fields,sciqlop pickle-oob,size,set,6300000,0.7252
+fields,sciqlop pickle-oob,size,get,6300000,0.7891
 fields,sciqlop pickle-oob,size,disk,6300000,0.9974
+fields,diskcache,size,set,25000000,22.1589
+fields,diskcache,size,get,25000000,2.6195
 fields,diskcache,size,disk,25000000,25.0001
+fields,sciqlop pickle,size,set,25000000,14.9029
+fields,sciqlop pickle,size,get,25000000,2.6779
 fields,sciqlop pickle,size,disk,25000000,25.0001
+fields,sciqlop pickle-oob,size,set,25000000,2.2038
+fields,sciqlop pickle-oob,size,get,25000000,1.5937
 fields,sciqlop pickle-oob,size,disk,25000000,4.0934
+fields,diskcache,size,set,100000000,122.1289
+fields,diskcache,size,get,100000000,45.7803
 fields,diskcache,size,disk,100000000,100.0001
+fields,sciqlop pickle,size,set,100000000,96.3460
+fields,sciqlop pickle,size,get,100000000,53.7620
 fields,sciqlop pickle,size,disk,100000000,100.0001
-fields,sciqlop pickle-oob,size,disk,100000000,15.3254
+fields,sciqlop pickle-oob,size,set,100000000,7.6953
+fields,sciqlop pickle-oob,size,get,100000000,12.0440
+fields,sciqlop pickle-oob,size,disk,100000000,15.3255
+fields,diskcache,size,set,400000000,576.0371
+fields,diskcache,size,get,400000000,176.5186
 fields,diskcache,size,disk,400000000,400.0001
+fields,sciqlop pickle,size,set,400000000,384.4233
+fields,sciqlop pickle,size,get,400000000,215.4393
 fields,sciqlop pickle,size,disk,400000000,400.0001
-fields,sciqlop pickle-oob,size,disk,400000000,179.4307
+fields,sciqlop pickle-oob,size,set,400000000,75.0265
+fields,sciqlop pickle-oob,size,get,400000000,52.1028
+fields,sciqlop pickle-oob,size,disk,400000000,225.7152
+fields,diskcache,size,set,1000000000,1470.5772
+fields,diskcache,size,get,1000000000,452.4246
 fields,diskcache,size,disk,1000000000,1000.0001
+fields,sciqlop pickle,size,set,1000000000,957.4007
+fields,sciqlop pickle,size,get,1000000000,548.8817
 fields,sciqlop pickle,size,disk,1000000000,1000.0001
-fields,sciqlop pickle-oob,size,disk,1000000000,1000.0002
-fields,diskcache,size,get,100000,0.0387
-fields,sciqlop pickle,size,get,100000,0.0107
-fields,sciqlop pickle-oob,size,get,100000,0.0147
-fields,diskcache,size,get,400000,0.0540
-fields,sciqlop pickle,size,get,400000,0.0183
-fields,sciqlop pickle-oob,size,get,400000,0.0315
-fields,diskcache,size,get,1600000,0.0875
-fields,sciqlop pickle,size,get,1600000,0.0432
-fields,sciqlop pickle-oob,size,get,1600000,0.0977
-fields,diskcache,size,get,6300000,0.2612
-fields,sciqlop pickle,size,get,6300000,0.1278
-fields,sciqlop pickle-oob,size,get,6300000,0.8007
-fields,diskcache,size,get,25000000,2.5700
-fields,sciqlop pickle,size,get,25000000,1.9799
-fields,sciqlop pickle-oob,size,get,25000000,1.1401
-fields,diskcache,size,get,100000000,44.9942
-fields,sciqlop pickle,size,get,100000000,54.6704
-fields,sciqlop pickle-oob,size,get,100000000,11.1767
-fields,diskcache,size,get,400000000,185.9008
-fields,sciqlop pickle,size,get,400000000,217.2141
-fields,sciqlop pickle-oob,size,get,400000000,48.4121
-fields,diskcache,size,get,1000000000,480.7578
-fields,sciqlop pickle,size,get,1000000000,601.7810
-fields,sciqlop pickle-oob,size,get,1000000000,125.7237
-fields,diskcache,size,set,100000,0.3642
-fields,sciqlop pickle,size,set,100000,0.1891
-fields,sciqlop pickle-oob,size,set,100000,0.1958
-fields,diskcache,size,set,400000,0.4139
-fields,sciqlop pickle,size,set,400000,0.2410
-fields,sciqlop pickle-oob,size,set,400000,0.1128
-fields,diskcache,size,set,1600000,0.6701
-fields,sciqlop pickle,size,set,1600000,0.3988
-fields,sciqlop pickle-oob,size,set,1600000,0.1940
-fields,diskcache,size,set,6300000,2.3547
-fields,sciqlop pickle,size,set,6300000,0.8770
-fields,sciqlop pickle-oob,size,set,6300000,0.8074
-fields,diskcache,size,set,25000000,22.0687
-fields,sciqlop pickle,size,set,25000000,14.6566
-fields,sciqlop pickle-oob,size,set,25000000,2.0970
-fields,diskcache,size,set,100000000,124.6605
-fields,sciqlop pickle,size,set,100000000,95.7859
-fields,sciqlop pickle-oob,size,set,100000000,27.6656
-fields,diskcache,size,set,400000000,576.3047
-fields,sciqlop pickle,size,set,400000000,403.7115
-fields,sciqlop pickle-oob,size,set,400000000,138.2436
-fields,diskcache,size,set,1000000000,1525.6143
-fields,sciqlop pickle,size,set,1000000000,1017.9393
-fields,sciqlop pickle-oob,size,set,1000000000,747.5551
+fields,sciqlop pickle-oob,size,set,1000000000,144.2348
+fields,sciqlop pickle-oob,size,get,1000000000,137.2990
+fields,sciqlop pickle-oob,size,disk,1000000000,739.3777
+sensor,diskcache,size,set,99968,0.3706
+sensor,diskcache,size,get,99968,0.0356
 sensor,diskcache,size,disk,99968,0.1003
+sensor,sciqlop pickle,size,set,99968,0.1915
+sensor,sciqlop pickle,size,get,99968,0.0122
 sensor,sciqlop pickle,size,disk,99968,0.1003
+sensor,sciqlop pickle-oob,size,set,99968,0.1928
+sensor,sciqlop pickle-oob,size,get,99968,0.0164
 sensor,sciqlop pickle-oob,size,disk,99968,0.1004
+sensor,diskcache,size,set,400000,0.6511
+sensor,diskcache,size,get,400000,0.0516
 sensor,diskcache,size,disk,400000,0.4003
+sensor,sciqlop pickle,size,set,400000,0.2464
+sensor,sciqlop pickle,size,get,400000,0.0202
 sensor,sciqlop pickle,size,disk,400000,0.4003
+sensor,sciqlop pickle-oob,size,set,400000,0.2392
+sensor,sciqlop pickle-oob,size,get,400000,0.0246
 sensor,sciqlop pickle-oob,size,disk,400000,0.4004
+sensor,diskcache,size,set,1600000,1.7545
+sensor,diskcache,size,get,1600000,0.1138
 sensor,diskcache,size,disk,1600000,1.6003
+sensor,sciqlop pickle,size,set,1600000,0.5136
+sensor,sciqlop pickle,size,get,1600000,0.0535
 sensor,sciqlop pickle,size,disk,1600000,1.6003
+sensor,sciqlop pickle-oob,size,set,1600000,0.4885
+sensor,sciqlop pickle-oob,size,get,1600000,0.0634
 sensor,sciqlop pickle-oob,size,disk,1600000,1.6005
+sensor,diskcache,size,set,6300032,5.8243
+sensor,diskcache,size,get,6300032,0.2634
 sensor,diskcache,size,disk,6300032,6.3004
+sensor,sciqlop pickle,size,set,6300032,1.5891
+sensor,sciqlop pickle,size,get,6300032,0.1663
 sensor,sciqlop pickle,size,disk,6300032,6.3004
+sensor,sciqlop pickle-oob,size,set,6300032,1.7645
+sensor,sciqlop pickle-oob,size,get,6300032,0.2166
 sensor,sciqlop pickle-oob,size,disk,6300032,5.5918
+sensor,diskcache,size,set,25000000,35.1663
+sensor,diskcache,size,get,25000000,2.2383
 sensor,diskcache,size,disk,25000000,25.0003
+sensor,sciqlop pickle,size,set,25000000,17.1714
+sensor,sciqlop pickle,size,get,25000000,1.9315
 sensor,sciqlop pickle,size,disk,25000000,25.0003
+sensor,sciqlop pickle-oob,size,set,25000000,33.5909
+sensor,sciqlop pickle-oob,size,get,25000000,1.9405
 sensor,sciqlop pickle-oob,size,disk,25000000,22.1858
+sensor,diskcache,size,set,100000000,183.1843
+sensor,diskcache,size,get,100000000,46.0789
 sensor,diskcache,size,disk,100000000,100.0003
+sensor,sciqlop pickle,size,set,100000000,110.5956
+sensor,sciqlop pickle,size,get,100000000,52.4475
 sensor,sciqlop pickle,size,disk,100000000,100.0003
+sensor,sciqlop pickle-oob,size,set,100000000,186.3353
+sensor,sciqlop pickle-oob,size,get,100000000,50.6212
 sensor,sciqlop pickle-oob,size,disk,100000000,88.7390
+sensor,diskcache,size,set,400000000,803.1866
+sensor,diskcache,size,get,400000000,181.0009
 sensor,diskcache,size,disk,400000000,400.0003
+sensor,sciqlop pickle,size,set,400000000,529.5234
+sensor,sciqlop pickle,size,get,400000000,214.8054
 sensor,sciqlop pickle,size,disk,400000000,400.0003
-sensor,sciqlop pickle-oob,size,disk,400000000,354.8947
+sensor,sciqlop pickle-oob,size,set,400000000,753.7955
+sensor,sciqlop pickle-oob,size,get,400000000,192.5590
+sensor,sciqlop pickle-oob,size,disk,400000000,354.8948
+sensor,diskcache,size,set,1000000000,1910.3031
+sensor,diskcache,size,get,1000000000,460.4883
 sensor,diskcache,size,disk,1000000000,1000.0003
+sensor,sciqlop pickle,size,set,1000000000,1234.2480
+sensor,sciqlop pickle,size,get,1000000000,543.4204
 sensor,sciqlop pickle,size,disk,1000000000,1000.0003
-sensor,sciqlop pickle-oob,size,disk,1000000000,887.2388
-sensor,diskcache,size,get,99968,0.0391
-sensor,sciqlop pickle,size,get,99968,0.0131
-sensor,sciqlop pickle-oob,size,get,99968,0.0167
-sensor,diskcache,size,get,400000,0.0621
-sensor,sciqlop pickle,size,get,400000,0.0206
-sensor,sciqlop pickle-oob,size,get,400000,0.0247
-sensor,diskcache,size,get,1600000,0.1005
-sensor,sciqlop pickle,size,get,1600000,0.0442
-sensor,sciqlop pickle-oob,size,get,1600000,0.0590
-sensor,diskcache,size,get,6300032,0.2526
-sensor,sciqlop pickle,size,get,6300032,0.1325
-sensor,sciqlop pickle-oob,size,get,6300032,0.2093
-sensor,diskcache,size,get,25000000,1.8848
-sensor,sciqlop pickle,size,get,25000000,1.7757
-sensor,sciqlop pickle-oob,size,get,25000000,2.1368
-sensor,diskcache,size,get,100000000,41.6807
-sensor,sciqlop pickle,size,get,100000000,55.1143
-sensor,sciqlop pickle-oob,size,get,100000000,46.4387
-sensor,diskcache,size,get,400000000,186.4415
-sensor,sciqlop pickle,size,get,400000000,217.1065
-sensor,sciqlop pickle-oob,size,get,400000000,199.3650
-sensor,diskcache,size,get,1000000000,471.3283
-sensor,sciqlop pickle,size,get,1000000000,568.2109
-sensor,sciqlop pickle-oob,size,get,1000000000,519.3877
-sensor,diskcache,size,set,99968,0.4672
-sensor,sciqlop pickle,size,set,99968,0.2110
-sensor,sciqlop pickle-oob,size,set,99968,0.2201
-sensor,diskcache,size,set,400000,0.7734
-sensor,sciqlop pickle,size,set,400000,0.2649
-sensor,sciqlop pickle-oob,size,set,400000,0.2745
-sensor,diskcache,size,set,1600000,1.9118
-sensor,sciqlop pickle,size,set,1600000,0.4753
-sensor,sciqlop pickle-oob,size,set,1600000,0.5431
-sensor,diskcache,size,set,6300032,6.8359
-sensor,sciqlop pickle,size,set,6300032,1.3944
-sensor,sciqlop pickle-oob,size,set,6300032,1.8090
-sensor,diskcache,size,set,25000000,38.1179
-sensor,sciqlop pickle,size,set,25000000,17.5901
-sensor,sciqlop pickle-oob,size,set,25000000,34.4009
-sensor,diskcache,size,set,100000000,185.2593
-sensor,sciqlop pickle,size,set,100000000,111.3111
-sensor,sciqlop pickle-oob,size,set,100000000,188.7274
-sensor,diskcache,size,set,400000000,838.6957
-sensor,sciqlop pickle,size,set,400000000,554.9691
-sensor,sciqlop pickle-oob,size,set,400000000,760.2159
-sensor,diskcache,size,set,1000000000,1996.4874
-sensor,sciqlop pickle,size,set,1000000000,1279.5915
-sensor,sciqlop pickle-oob,size,set,1000000000,1952.2104
+sensor,sciqlop pickle-oob,size,set,1000000000,1859.4926
+sensor,sciqlop pickle-oob,size,get,1000000000,506.1179
+sensor,sciqlop pickle-oob,size,disk,1000000000,887.2390
+noise,diskcache,size,set,100008,0.3301
+noise,diskcache,size,get,100008,0.0410
 noise,diskcache,size,disk,100008,0.1003
+noise,sciqlop pickle,size,set,100008,0.1726
+noise,sciqlop pickle,size,get,100008,0.0143
 noise,sciqlop pickle,size,disk,100008,0.1003
+noise,sciqlop pickle-oob,size,set,100008,0.1779
+noise,sciqlop pickle-oob,size,get,100008,0.0176
 noise,sciqlop pickle-oob,size,disk,100008,0.1004
+noise,diskcache,size,set,400008,0.5335
+noise,diskcache,size,get,400008,0.0642
 noise,diskcache,size,disk,400008,0.4003
+noise,sciqlop pickle,size,set,400008,0.2030
+noise,sciqlop pickle,size,get,400008,0.0222
 noise,sciqlop pickle,size,disk,400008,0.4003
+noise,sciqlop pickle-oob,size,set,400008,0.2136
+noise,sciqlop pickle-oob,size,get,400008,0.0253
 noise,sciqlop pickle-oob,size,disk,400008,0.4004
+noise,diskcache,size,set,1600008,1.2908
+noise,diskcache,size,get,1600008,0.1036
 noise,diskcache,size,disk,1600008,1.6003
+noise,sciqlop pickle,size,set,1600008,0.3701
+noise,sciqlop pickle,size,get,1600008,0.0541
 noise,sciqlop pickle,size,disk,1600008,1.6003
+noise,sciqlop pickle-oob,size,set,1600008,0.4220
+noise,sciqlop pickle-oob,size,get,1600008,0.1117
 noise,sciqlop pickle-oob,size,disk,1600008,1.1384
+noise,diskcache,size,set,6300000,5.6929
+noise,diskcache,size,get,6300000,0.2719
 noise,diskcache,size,disk,6300000,6.3003
+noise,sciqlop pickle,size,set,6300000,0.9430
+noise,sciqlop pickle,size,get,6300000,0.1755
 noise,sciqlop pickle,size,disk,6300000,6.3003
+noise,sciqlop pickle-oob,size,set,6300000,0.7576
+noise,sciqlop pickle-oob,size,get,6300000,0.3176
 noise,sciqlop pickle-oob,size,disk,6300000,4.4718
+noise,diskcache,size,set,25000008,30.5654
+noise,diskcache,size,get,25000008,2.1093
 noise,diskcache,size,disk,25000008,25.0003
+noise,sciqlop pickle,size,set,25000008,16.3617
+noise,sciqlop pickle,size,get,25000008,2.0266
 noise,sciqlop pickle,size,disk,25000008,25.0003
+noise,sciqlop pickle-oob,size,set,25000008,2.7483
+noise,sciqlop pickle-oob,size,get,25000008,1.6352
 noise,sciqlop pickle-oob,size,disk,25000008,17.7437
+noise,diskcache,size,set,100000008,132.9386
+noise,diskcache,size,get,100000008,33.3592
 noise,diskcache,size,disk,100000008,100.0003
+noise,sciqlop pickle,size,set,100000008,81.7399
+noise,sciqlop pickle,size,get,100000008,39.8240
 noise,sciqlop pickle,size,disk,100000008,100.0003
+noise,sciqlop pickle-oob,size,set,100000008,9.7434
+noise,sciqlop pickle-oob,size,get,100000008,11.0896
 noise,sciqlop pickle-oob,size,disk,100000008,70.9638
+noise,diskcache,size,set,400000008,645.2684
+noise,diskcache,size,get,400000008,175.6666
 noise,diskcache,size,disk,400000008,400.0003
+noise,sciqlop pickle,size,set,400000008,423.0325
+noise,sciqlop pickle,size,get,400000008,211.9241
 noise,sciqlop pickle,size,disk,400000008,400.0003
-noise,sciqlop pickle-oob,size,disk,400000008,283.8503
+noise,sciqlop pickle-oob,size,set,400000008,42.1815
+noise,sciqlop pickle-oob,size,get,400000008,50.8435
+noise,sciqlop pickle-oob,size,disk,400000008,283.8505
+noise,diskcache,size,set,1000000008,1579.2970
+noise,diskcache,size,get,1000000008,457.0834
 noise,diskcache,size,disk,1000000008,1000.0003
+noise,sciqlop pickle,size,set,1000000008,1018.8719
+noise,sciqlop pickle,size,get,1000000008,547.5541
 noise,sciqlop pickle,size,disk,1000000008,1000.0003
-noise,sciqlop pickle-oob,size,disk,1000000008,709.6211
-noise,diskcache,size,get,100008,0.0398
-noise,sciqlop pickle,size,get,100008,0.0145
-noise,sciqlop pickle-oob,size,get,100008,0.0200
-noise,diskcache,size,get,400008,0.0700
-noise,sciqlop pickle,size,get,400008,0.0223
-noise,sciqlop pickle-oob,size,get,400008,0.0283
-noise,diskcache,size,get,1600008,0.1140
-noise,sciqlop pickle,size,get,1600008,0.0491
-noise,sciqlop pickle-oob,size,get,1600008,0.1113
-noise,diskcache,size,get,6300000,0.2359
-noise,sciqlop pickle,size,get,6300000,0.1435
-noise,sciqlop pickle-oob,size,get,6300000,0.3606
-noise,diskcache,size,get,25000008,2.2714
-noise,sciqlop pickle,size,get,25000008,1.9972
-noise,sciqlop pickle-oob,size,get,25000008,1.5277
-noise,diskcache,size,get,100000008,33.1983
-noise,sciqlop pickle,size,get,100000008,38.8686
-noise,sciqlop pickle-oob,size,get,100000008,10.9614
-noise,diskcache,size,get,400000008,190.5659
-noise,sciqlop pickle,size,get,400000008,222.0363
-noise,sciqlop pickle-oob,size,get,400000008,50.6797
-noise,diskcache,size,get,1000000008,460.2350
-noise,sciqlop pickle,size,get,1000000008,564.3400
-noise,sciqlop pickle-oob,size,get,1000000008,224.9455
-noise,diskcache,size,set,100008,0.4254
-noise,sciqlop pickle,size,set,100008,0.2050
-noise,sciqlop pickle-oob,size,set,100008,0.2106
-noise,diskcache,size,set,400008,0.6328
-noise,sciqlop pickle,size,set,400008,0.2499
-noise,sciqlop pickle-oob,size,set,400008,0.2407
-noise,diskcache,size,set,1600008,1.4852
-noise,sciqlop pickle,size,set,1600008,0.3720
-noise,sciqlop pickle-oob,size,set,1600008,0.4140
-noise,diskcache,size,set,6300000,6.2541
-noise,sciqlop pickle,size,set,6300000,1.1402
-noise,sciqlop pickle-oob,size,set,6300000,0.8374
-noise,diskcache,size,set,25000008,31.6034
-noise,sciqlop pickle,size,set,25000008,17.5849
-noise,sciqlop pickle-oob,size,set,25000008,3.0841
-noise,diskcache,size,set,100000008,134.7320
-noise,sciqlop pickle,size,set,100000008,80.8536
-noise,sciqlop pickle-oob,size,set,100000008,11.0411
-noise,diskcache,size,set,400000008,670.9210
-noise,sciqlop pickle,size,set,400000008,445.5800
-noise,sciqlop pickle-oob,size,set,400000008,73.7223
-noise,diskcache,size,set,1000000008,1582.4445
-noise,sciqlop pickle,size,set,1000000008,1078.5666
-noise,sciqlop pickle-oob,size,set,1000000008,172.3832
-fields,diskcache,threads,get,1,2.1478
-fields,sciqlop pickle,threads,get,1,2.2179
-fields,sciqlop pickle-oob,threads,get,1,7.1887
-fields,diskcache,threads,get,2,3.5291
-fields,sciqlop pickle,threads,get,2,2.0742
-fields,sciqlop pickle-oob,threads,get,2,8.1442
-fields,diskcache,threads,get,4,5.4955
-fields,sciqlop pickle,threads,get,4,2.2452
-fields,sciqlop pickle-oob,threads,get,4,8.3391
-fields,diskcache,threads,get,8,6.2351
-fields,sciqlop pickle,threads,get,8,2.5529
-fields,sciqlop pickle-oob,threads,get,8,9.1883
-fields,diskcache,threads,get,16,8.2724
-fields,sciqlop pickle,threads,get,16,3.3162
-fields,sciqlop pickle-oob,threads,get,16,9.9978
-fields,diskcache,threads,set,1,1.2101
-fields,sciqlop pickle,threads,set,1,1.5495
-fields,sciqlop pickle-oob,threads,set,1,10.9627
-fields,diskcache,threads,set,2,1.8397
-fields,sciqlop pickle,threads,set,2,1.6032
-fields,sciqlop pickle-oob,threads,set,2,13.9089
-fields,diskcache,threads,set,4,1.4507
-fields,sciqlop pickle,threads,set,4,2.2913
-fields,sciqlop pickle-oob,threads,set,4,12.0692
-fields,diskcache,threads,set,8,1.4239
-fields,sciqlop pickle,threads,set,8,1.7045
-fields,sciqlop pickle-oob,threads,set,8,10.4657
-fields,diskcache,threads,set,16,1.2701
-fields,sciqlop pickle,threads,set,16,1.7421
-fields,sciqlop pickle-oob,threads,set,16,9.6782
+noise,sciqlop pickle-oob,size,set,1000000008,98.8665
+noise,sciqlop pickle-oob,size,get,1000000008,124.6525
+noise,sciqlop pickle-oob,size,disk,1000000008,709.6217
+fields,diskcache,threads,get,1,2.1571
+fields,diskcache,threads,set,1,1.1011
+fields,diskcache,threads,get,2,3.7219
+fields,diskcache,threads,set,2,1.2890
+fields,diskcache,threads,get,4,5.6153
+fields,diskcache,threads,set,4,1.3858
+fields,diskcache,threads,get,8,6.5664
+fields,diskcache,threads,set,8,1.3616
+fields,diskcache,threads,get,16,8.0682
+fields,diskcache,threads,set,16,1.2910
+fields,sciqlop pickle,threads,get,1,2.2785
+fields,sciqlop pickle,threads,set,1,1.7222
+fields,sciqlop pickle,threads,get,2,2.1369
+fields,sciqlop pickle,threads,set,2,1.7260
+fields,sciqlop pickle,threads,get,4,2.3040
+fields,sciqlop pickle,threads,set,4,1.7088
+fields,sciqlop pickle,threads,get,8,2.5307
+fields,sciqlop pickle,threads,set,8,1.6286
+fields,sciqlop pickle,threads,get,16,3.1847
+fields,sciqlop pickle,threads,set,16,1.6160
+fields,sciqlop pickle-oob,threads,get,1,6.9110
+fields,sciqlop pickle-oob,threads,set,1,12.0940
+fields,sciqlop pickle-oob,threads,get,2,8.0638
+fields,sciqlop pickle-oob,threads,set,2,15.1797
+fields,sciqlop pickle-oob,threads,get,4,8.7922
+fields,sciqlop pickle-oob,threads,set,4,12.6825
+fields,sciqlop pickle-oob,threads,get,8,9.1556
+fields,sciqlop pickle-oob,threads,set,8,12.7631
+fields,sciqlop pickle-oob,threads,get,16,10.1772
+fields,sciqlop pickle-oob,threads,set,16,14.1537
