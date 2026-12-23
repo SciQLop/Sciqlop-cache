@@ -91,17 +91,17 @@ def _random_op(store, rng):
     return 0
 
 
-def _writer(store, seed, deadline, barrier):
+def _writer(store, seed, start):
     rng = random.Random(seed)
-    barrier.wait()
+    deadline = start()
     increments = 0
     while time.monotonic() < deadline:
         increments += _random_op(store, rng)
     return increments
 
 
-def _iterator(store, deadline, barrier):
-    barrier.wait()
+def _iterator(store, start):
+    deadline = start()
     while time.monotonic() < deadline:
         for key in list(store):
             if key == COUNTER_KEY:
@@ -111,6 +111,17 @@ def _iterator(store, deadline, barrier):
                 _assert_value_intact(key, value)
         len(store)
     return 0
+
+
+def _start_together(n_threads):
+    """Waits for the n threads, then returns the end of the test. Not computed before
+    they start: on a busy CI machine they could all start after it."""
+    barrier = threading.Barrier(n_threads)
+
+    def start():
+        barrier.wait()
+        return time.monotonic() + DURATION
+    return start
 
 
 def _run_threads(targets):
@@ -153,11 +164,10 @@ class SharedStoreTorture(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             store = _make_store(store_cls, tmp)
             store.set(COUNTER_KEY, 0)
-            deadline = time.monotonic() + DURATION
-            barrier = threading.Barrier(N_THREADS + 1)
-            writers = [lambda s=i: _writer(store, s, deadline, barrier) for i in range(N_THREADS)]
+            start = _start_together(N_THREADS + 1)
+            writers = [lambda s=i: _writer(store, s, start) for i in range(N_THREADS)]
 
-            increments = _run_threads(writers + [lambda: _iterator(store, deadline, barrier)])
+            increments = _run_threads(writers + [lambda: _iterator(store, start)])
 
             self.assertGreater(sum(increments), 0)
             self.assertEqual(store.get(COUNTER_KEY), sum(increments), "lost incr() updates")

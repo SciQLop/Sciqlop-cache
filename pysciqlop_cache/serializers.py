@@ -82,7 +82,7 @@ def _decode_numpy(data: memoryview) -> Any:
 
     header_len = int.from_bytes(data[:4], "little")
     header = msgspec.msgpack.decode(data[4:4 + header_len])
-    buf = bytes(data[4 + header_len:])
+    buf = bytearray(data[4 + header_len:])  # not bytes: the array must be writable
     return np.frombuffer(buf, dtype=_dtype_from_text(np, header["dtype"])).reshape(
         header["shape"], order=header.get("order", "C")
     )

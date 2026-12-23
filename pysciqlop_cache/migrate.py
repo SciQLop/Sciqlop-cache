@@ -7,6 +7,7 @@ Usage:
 """
 
 import argparse
+import os
 import shutil
 import time
 import sys
@@ -56,6 +57,10 @@ def _existing_ancestor(path):
     return path
 
 
+def _on_same_filesystem(a, b):
+    return os.stat(_existing_ancestor(a)).st_dev == os.stat(_existing_ancestor(b)).st_dev
+
+
 def _ensure_enough_disk_space(src_path, dst_path, move=False, margin=1.2):
     """Raise InsufficientDiskSpaceError if the destination's filesystem doesn't have
     enough free space to safely attempt the migration (plus a safety margin for
@@ -68,9 +73,11 @@ def _ensure_enough_disk_space(src_path, dst_path, move=False, margin=1.2):
     mode (move=True, i.e. called with drop=True), each source entry is deleted as
     soon as it's written to the destination, so at most one entry's worth of
     duplication ever exists at a time -- the estimate is based on the single
-    largest entry instead of the whole source.
+    largest entry instead of the whole source. Unless the destination is on another
+    filesystem: what the source frees doesn't help there.
     """
-    needed = (_largest_file_size(src_path) if move else _dir_size(src_path)) * margin
+    in_place = move and _on_same_filesystem(src_path, dst_path)
+    needed = (_largest_file_size(src_path) if in_place else _dir_size(src_path)) * margin
     free = shutil.disk_usage(_existing_ancestor(dst_path)).free
     if free < needed:
         raise InsufficientDiskSpaceError(

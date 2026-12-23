@@ -128,6 +128,12 @@ class TestMsgspecSerializer(unittest.TestCase):
         np.testing.assert_array_equal(result, arr)
         self.assertEqual(result.shape, arr.shape)
 
+    def test_loaded_arrays_are_writable(self):
+        self.cache.set("arr", np.arange(5))
+        result = self.cache.get("arr")
+        result[0] = 99
+        self.assertEqual(result[0], 99)
+
     def test_numpy_fortran_order(self):
         arr = np.asfortranarray(np.arange(12).reshape(3, 4))
         self.cache.set("arr", arr)
