@@ -182,27 +182,34 @@ TEST_CASE("on a slow disk, a WAL that can't restart doesn't make every write syn
     REQUIRE(syncs_here < 50);
 }
 
+// A WAL that never starts again holds everything written. How big it gets before
+// it does depends on the disk, so the tests write until then.
+static bool started_again(const std::filesystem::path& store, std::size_t written)
+{
+    return written > 150'000'000
+        && std::filesystem::file_size(store / (std::string(Cache::db_fname) + "-wal")) < written / 2;
+}
+
 TEST_CASE("the WAL starts again while several writers never pause")
 {
     AutoCleanDirectory dir("sync");
-    constexpr std::size_t value_size = 8000, enough = 400'000'000;
+    constexpr std::size_t value_size = 8000;
     std::atomic<std::size_t> written { 0 };
     sync_duration_ms = 50; // the others write during each checkpoint
-    const auto end = Clock::now() + 20s;
+    const auto end = Clock::now() + 40s;
     std::deque<Cache> caches;
     for (int w = 0; w < 3; ++w)
         caches.emplace_back(dir.path() / "c");
     std::vector<std::thread> writers;
     for (int w = 0; w < 3; ++w)
         writers.emplace_back([&, w] {
-            for (int i = 0; written < enough && Clock::now() < end; ++i, written += value_size)
+            for (int i = 0; !started_again(dir.path() / "c", written) && Clock::now() < end; ++i, written += value_size)
                 caches[w].set(std::to_string(w) + "-" + std::to_string(i % 500), std::string(value_size, 'v'));
         });
     for (auto& writer : writers)
         writer.join();
     sync_duration_ms = 0;
-    const auto wal = dir.path() / "c" / (std::string(Cache::db_fname) + "-wal");
-    REQUIRE(std::filesystem::file_size(wal) < enough / 2);
+    REQUIRE(started_again(dir.path() / "c", written));
 }
 
 // Runs SQL from other threads' checkpoints, like another process would.
@@ -237,14 +244,14 @@ TEST_CASE("a WAL that starts again leaves a synced database behind")
     Cache cache(dir.path() / "c");
     Watch counting(cache);
     database_syncs = 0;
-    for (int i = 0; i < 25'000; ++i)
-        cache.set("k" + std::to_string(i % 500), std::string(8000, 'v'));
-    const int synced = database_syncs;
+    std::size_t written = 0;
+    const auto done = [&] { return started_again(cache.path(), written) && database_syncs > 0; };
+    for (const auto end = Clock::now() + 40s; !done() && Clock::now() < end; written += 8000)
+        cache.set("k" + std::to_string(written / 8000 % 500), std::string(8000, 'v'));
+    const bool was_done = done(); // close() syncs the database too
     cache.close();
     during_wal_sync = nullptr;
-    const auto wal = cache.path() / (std::string(Cache::db_fname) + "-wal");
-    REQUIRE(std::filesystem::file_size(wal) < 150'000'000); // of 200 MB: it did start again
-    REQUIRE(synced > 0);
+    REQUIRE(was_done);
     REQUIRE(syncs_under_the_lock == 0);
 }
 
