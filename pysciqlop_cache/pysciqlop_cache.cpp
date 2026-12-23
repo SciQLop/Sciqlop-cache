@@ -143,9 +143,10 @@ static nb::list decode_buffers(nb::handle src_obj, nb::sequence jobs, nb::callab
     return buffers;
 }
 
-// Returns the blosc2-compressed bytes of `src` as a Buffer, or None when
-// blosc2 is not built in or compressing would not make `src` at least
-// `min_ratio` times smaller. Runs with the GIL released.
+// Returns the parts to store instead of `src`, or None when blosc2 is not
+// built in or no piece of `src` gets at least `min_ratio` times smaller. A
+// part is a Buffer, or the (start, end) of the bytes of `src` to store as they
+// are. Runs with the GIL released.
 static nb::object compress_buffer([[maybe_unused]] nb::handle src_obj,
                                   [[maybe_unused]] int typesize, double min_ratio)
 {
@@ -154,13 +155,25 @@ static nb::object compress_buffer([[maybe_unused]] nb::handle src_obj,
 #ifdef SCIQLOP_CACHE_WITH_BLOSC2
     PyBufferViews views;
     auto src = views.acquire(src_obj, PyBUF_ANY_CONTIGUOUS);
-    std::optional<std::vector<char>> compressed;
+    std::optional<std::vector<StoredPart>> parts;
     {
         nb::gil_scoped_release release;
-        compressed = blosc2_compress(src, typesize, min_ratio);
+        parts = blosc2_compress(src, typesize, min_ratio);
     }
-    if (compressed)
-        return nb::cast(Buffer(std::move(*compressed)));
+    if (parts)
+    {
+        nb::list result;
+        for (auto& part : *parts)
+        {
+            result.append(nb::cast(Buffer(std::move(part.bytes))));
+            if (!part.source.empty())
+            {
+                auto start = static_cast<std::size_t>(part.source.data() - src.data());
+                result.append(nb::make_tuple(start, start + part.source.size()));
+            }
+        }
+        return result;
+    }
 #endif
     return nb::none();
 }
@@ -469,7 +482,7 @@ NB_MODULE(_pysciqlop_cache, m)
     m.def("decode_buffers", &decode_buffers, "src"_a, "jobs"_a, "alloc"_a,
           "Decode each (codec, offset, stored_size, raw_size) job of src into alloc(raw_size).");
     m.def("compress_buffer", &compress_buffer, "src"_a, "typesize"_a, "min_ratio"_a,
-          "blosc2 (lz4 + shuffle) bytes of src as a Buffer, or None if not worth it.");
+          "Parts to store for src: blosc2 Buffers and (start, end) ranges of src, or None if not worth it.");
 
     m.def("_with_shared_strings", &with_shared_strings, "obj"_a,
           "obj with equal strings inside tuples made one object, so equal keys pickle the same.");
