@@ -154,7 +154,7 @@ struct StoredPart
     std::unique_ptr<char[]> scratch(new char[room]);
     auto compress = [&](std::span<const char> piece) -> std::span<const char>
     {
-        auto budget = std::min(room, static_cast<std::size_t>(piece.size() / min_ratio));
+        auto budget = static_cast<std::size_t>(std::min<double>(room, piece.size() / min_ratio));
         if (budget < BLOSC2_MAX_OVERHEAD)
             return {};
         return { scratch.get(), compress_into(ctx.get(), piece, { scratch.get(), budget }) };

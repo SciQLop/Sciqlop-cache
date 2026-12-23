@@ -569,9 +569,19 @@ class _Store : private Policies..., private _ForkAware
 
     // --- Syncs ---
 
-    static constexpr int _checkpoint_pages = 4000;
+    using _Clock = std::chrono::steady_clock;
 
-    std::chrono::steady_clock::time_point _next_checkpoint {}; // under _mtx
+    static constexpr int _checkpoint_pages = 4000;
+    static constexpr int _big_wal_pages = 4 * _checkpoint_pages; // 64 MB
+
+    // Of one connection: the main one's under _mtx, or the background thread's.
+    struct _CheckpointState
+    {
+        BusyWait& busy;
+        _Clock::time_point next {}, next_catch_up {};
+    };
+
+    _CheckpointState _main_checkpoints { _db.busy_wait() };
 
     // synchronous=NORMAL syncs the WAL header, under the write lock, at the first
     // commit after each checkpoint (FULL, SQLite's default, syncs every commit):
@@ -587,11 +597,28 @@ class _Store : private Policies..., private _ForkAware
     }
 
     // Not TRUNCATE, which holds the write lock while it syncs.
-    static void _checkpoint(sqlite3* db)
+    static void _checkpoint(sqlite3* db, _CheckpointState& state)
     {
+        int pages = 0; // in the WAL, -1 if another connection is at it
         sqlite3_exec(db, "PRAGMA synchronous=NORMAL;", nullptr, nullptr, nullptr);
-        sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
+        sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_PASSIVE, &pages, nullptr);
         _set_commit_syncs(db);
+        if (_disposable && pages > _big_wal_pages && _Clock::now() >= state.next_catch_up)
+            _catch_up(db, state);
+    }
+
+    // While others write, a PASSIVE checkpoint never reaches the end of the WAL, so
+    // no writer can start it again: it grew by 150 MB/s with 3 processes. A FULL one
+    // takes the write lock to copy what they added meanwhile (a few ms). It doesn't
+    // sync: every writer would wait for the disk. With the lock it also waits for
+    // older reads to end: briefly, and rarely if one is long.
+    static void _catch_up(sqlite3* db, _CheckpointState& state)
+    {
+        using namespace std::chrono_literals;
+        state.busy.at_most(50ms, [&]() noexcept {
+            if (sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_FULL, nullptr, nullptr) != SQLITE_OK)
+                state.next_catch_up = _Clock::now() + 5s;
+        });
     }
 
     void _sync_only_checkpoints()
@@ -609,15 +636,14 @@ class _Store : private Policies..., private _ForkAware
     // for the disk: pause for as long as the last one took.
     static int _checkpoint_big_wal(void* self, sqlite3* db, const char*, int pages)
     {
-        using clock = std::chrono::steady_clock;
-        auto& next = static_cast<_Store*>(self)->_next_checkpoint;
+        auto& state = static_cast<_Store*>(self)->_main_checkpoints;
         if (pages < _checkpoint_pages)
             return SQLITE_OK;
-        if (const auto start = clock::now(); start >= next)
+        if (const auto start = _Clock::now(); start >= state.next)
         {
-            _checkpoint(db);
-            const auto end = clock::now();
-            next = end + (end - start);
+            _checkpoint(db, state);
+            const auto end = _Clock::now();
+            state.next = end + (end - start);
         }
         return SQLITE_OK;
     }
@@ -1116,7 +1142,9 @@ class _Store : private Policies..., private _ForkAware
         // short bounded wait avoids an immediate SQLITE_BUSY (which would
         // otherwise leave the row in place while we go on to unlink its
         // file). Never applies to the writer's own connection/path.
-        sqlite3_busy_timeout(cp_db, 250);
+        BusyWait busy;
+        busy.install(cp_db, 250);
+        _CheckpointState checkpoints { busy };
         _set_commit_syncs(cp_db);
         sqlite3_wal_autocheckpoint(cp_db, 0); // it would not sync: _checkpoint() does
 
@@ -1128,7 +1156,7 @@ class _Store : private Policies..., private _ForkAware
                 _checkpoint_cv.wait_for(lock, std::chrono::seconds(1));
             if (_stop_checkpoint.load(std::memory_order_relaxed))
                 break;
-            _checkpoint(cp_db);
+            _checkpoint(cp_db, checkpoints);
             if constexpr (has_eviction)
                 _bg_flush_uses(cp_db);
             if constexpr (has_expiration || has_eviction)
@@ -1139,7 +1167,7 @@ class _Store : private Policies..., private _ForkAware
         // Final drain so a short-lived process doesn't leave past-grace trash
         // behind; still-in-grace entries are left for the next open's thread.
         _drain_trash(cp_db);
-        _checkpoint(cp_db);
+        _checkpoint(cp_db, checkpoints);
         sqlite3_close(cp_db);
     }
 
@@ -1202,7 +1230,7 @@ class _Store : private Policies..., private _ForkAware
         bool outermost;
 
         // exclusive=false is a deferred BEGIN: a read snapshot that doesn't
-        // block writers (WAL), used by get_many().
+        // block writers (WAL), used by get_many() and check().
         explicit _NestedTxn(_Store& s, bool exclusive = true)
             : store(s), outermost(s._txn_depth == 0)
         {
@@ -2597,8 +2625,9 @@ public:
         if (orphans.empty())
             return 0;
         // Another process may have stored some of these since the rows were
-        // read. Under the write lock no row can appear any more: look again.
-        _NestedTxn txn(*this);
+        // read: look again. Before deleting any, under the write lock, so that no
+        // row can appear any more.
+        _NestedTxn txn(*this, /*exclusive=*/fix);
         const auto known = _known_files(db);
         std::erase_if(orphans, [&](const auto& file) {
             std::error_code ec;
@@ -2621,11 +2650,9 @@ public:
     // the triggers (e.g. manual DB surgery).
     bool _check_counters(DbGuard& db, bool fix)
     {
-        // The three ground-truth queries, the three meta reads, and (when
-        // fixing) the three meta writes must all see one consistent snapshot
-        // — otherwise a concurrent writer between them can make fix=true
-        // overwrite meta with an already-stale value.
-        _NestedTxn txn(*this);
+        // One snapshot for all these queries, or a concurrent writer could make
+        // fix=true store an already stale value. Only fixing needs the write lock.
+        _NestedTxn txn(*this, /*exclusive=*/fix);
 
         auto db_size = db->template exec<std::size_t>(
             "SELECT COALESCE(SUM(size), 0) FROM cache;");
