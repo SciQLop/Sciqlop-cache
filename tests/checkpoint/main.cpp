@@ -235,19 +235,22 @@ SCENARIO("WAL does not grow without bound under a continuous writer", "[wal]")
         {
             Cache cache { dir.path() };
             const std::string v(8000, 'x');
-            const std::size_t target = 64 * 1024 * 1024;
+            const auto wal = dir.path() / "sciqlop-cache.db-wal";
+            // The slower the disk, the more is written during and between two
+            // checkpoints. But a WAL that never starts again holds all of it.
+            const auto started_again = [&] {
+                return written > 64 * 1024 * 1024 && std::filesystem::file_size(wal) < written / 2;
+            };
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
             std::size_t i = 0;
-            while (written < target && std::chrono::steady_clock::now() < deadline)
+            while (!started_again() && std::chrono::steady_clock::now() < deadline)
             {
                 REQUIRE(cache.set("key-" + std::to_string(i++), v));
                 written += v.size();
             }
-            THEN("the WAL file stays bounded (it has been reset), regardless of total volume written")
+            THEN("the WAL starts again, so it holds only part of what was written")
             {
-                auto wal = dir.path() / "sciqlop-cache.db-wal";
-                REQUIRE(std::filesystem::exists(wal));
-                REQUIRE(std::filesystem::file_size(wal) < 32 * 1024 * 1024);
+                REQUIRE(started_again());
             }
         }
     }

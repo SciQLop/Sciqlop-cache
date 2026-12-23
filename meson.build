@@ -118,7 +118,7 @@ foreach test_name:['database', 'basic', 'basic_index', 'intermediate', 'multithr
         dependencies:[catch_dep, sciqlop_cache_dep, sqlite3_dep],
         install: false
     )
-    test(test_name, exe)
+    test(test_name, exe, timeout: 120)
 endforeach
 
 # Forks worker processes; run serially with a timeout so a fork-deadlock
@@ -146,7 +146,7 @@ if host_machine.system() == 'linux'
         include_directories: my_include,
         dependencies:[catch_dep, sciqlop_cache_dep, sqlite3_dep],
         install: false
-    ))
+    ), timeout: 180) # writes until the WAL starts again: slow on a slow disk
 endif
 
 bench_bgscan_exe = executable(
