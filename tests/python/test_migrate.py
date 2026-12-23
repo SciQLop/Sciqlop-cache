@@ -167,6 +167,26 @@ class MigrateMoveMode(unittest.TestCase):
                 _ensure_enough_disk_space(self.src_root, self.dst_root, move=False)
             _ensure_enough_disk_space(self.src_root, self.dst_root, move=True)  # must not raise
 
+    def test_moving_to_another_filesystem_needs_room_for_everything(self):
+        cache = diskcache.Cache(self.src_root)
+        cache["big1"] = "x" * 200_000
+        cache["big2"] = "y" * 200_000
+        cache.close()
+
+        real_stat = os.stat
+
+        def stat(path, *args, **kwargs):
+            result = real_stat(path, *args, **kwargs)
+            if str(path).startswith(self.dst_root):
+                return mock.Mock(wraps=result, st_dev=result.st_dev + 1, st_mode=result.st_mode)
+            return result
+
+        with mock.patch("pysciqlop_cache.migrate.shutil.disk_usage",
+                        return_value=mock.Mock(free=300_000)), \
+                mock.patch("os.stat", stat):
+            with self.assertRaises(InsufficientDiskSpaceError):
+                migrate(self.src_root, self.dst_root, drop=True)
+
     def test_drop_true_empties_the_source_as_entries_migrate(self):
         cache = diskcache.Cache(self.src_root)
         cache["a"] = 1
