@@ -16,7 +16,7 @@ def decode_buffers(src: object, jobs: Sequence, alloc: Callable) -> list:
 
 def compress_buffer(src: object, typesize: int, min_ratio: float) -> object:
     """
-    blosc2 (lz4 + shuffle) bytes of src as a Buffer, or None if not worth it.
+    Parts to store for src: blosc2 Buffers and (start, end) ranges of src, or None if not worth it.
     """
 
 class CacheKeyCursor:

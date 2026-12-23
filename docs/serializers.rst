@@ -138,9 +138,10 @@ It uses pickle protocol 5 and keeps the arrays *out* of the pickle stream:
 4. ``get`` copies them into fresh numpy arrays, also in C++ and without the GIL. The
    arrays you get are normal and writable, and don't depend on the cache staying open.
 5. Blocks of 256 KiB or more are compressed with `blosc2 <https://www.blosc.org/>`_
-   (lz4 + shuffle, on all cores) when that makes them at least twice smaller. Time axes
-   shrink about 15x. Noisy float data is detected on a small sample in ~6 µs and stored
-   raw.
+   (lz4 + shuffle, on all cores), in pieces of 16 MiB. A piece stays compressed only if
+   that makes it at least twice smaller, so an array that is part regular, part noise
+   still saves space. Time axes shrink about 15x. Noisy float data is detected on two
+   small samples in ~12 µs per piece and stored raw.
 
 Where it shines
 ---------------
@@ -204,8 +205,12 @@ Options
 .. code-block:: python
 
     raw = PickleOOBSerializer(compress=False)     # never compress
-    strict = PickleOOBSerializer(min_ratio=4.0)   # keep a block compressed only if 4x smaller
+    strict = PickleOOBSerializer(min_ratio=4.0)   # keep a piece compressed only if 4x smaller
 
 Reads decode any block, whatever these options are. The wheels bundle blosc2. A source
 build with ``-Dwith_blosc2=false`` leaves it out and refuses compressed values with a
 clear error.
+
+.. versionchanged:: 0.5.0
+   Each 16 MiB piece of an array is compressed or not on its own. Before, the whole
+   array was. Older versions (0.3.0 and later) can read the new values.

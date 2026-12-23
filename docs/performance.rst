@@ -240,12 +240,11 @@ comes after.
   (1 GB: 2.0 s vs 1.3 s), see the next point.
 - **Disk:** what compresses is what has structure: simulation fields (6x up to 100 MB),
   time axes (noise: 29 % saved, all of it from the time axis), tables (23 %). Images and
-  the sensor's float64 channels barely compress. pickle-oob decides per array, from its
-  first 64 KB: an array whose start compresses is compressed whole, and kept only if the
-  whole array shrinks 2x. A 1 GB value of ten Hurricane fields starts with a mostly empty
-  one, so it is compressed, then stored raw because the other fields compress less; the
-  sensor's float64 channels start compressible too, and the wasted attempt costs about
-  a second per GB.
+  the sensor's float64 channels barely compress. The chart was made with version 0.4,
+  which decided per array: a 1 GB value of ten Hurricane fields was compressed, then
+  stored raw because it didn't shrink 2x as a whole. Since 0.5 each 16 MiB piece is
+  compressed or not on its own: that value takes 26 % less disk and is written in 0.14 s
+  instead of 0.70 s.
 - **Reads, one thread:** below a few MB the default serializer is the fastest: the
   benchmark reads the same key again, and SciQLop Cache keeps the last loaded files open,
   so only unpickling is left. From 100 MB, pickle-oob is the fastest on every dataset but

@@ -227,6 +227,75 @@ class TestBlosc2Runtime(unittest.TestCase):
             self.assertGreater(threads, 1)
 
 
+MIB = 1 << 20
+PIECE = 16 * MIB  # each piece of an array is compressed, or not, on its own
+
+
+def noise(nbytes):
+    return np.random.default_rng(0).integers(0, 256, nbytes, np.uint8)
+
+
+@unittest.skipUnless(BLOSC2_AVAILABLE, "built without blosc2")
+class TestCompressionPerPiece(unittest.TestCase):
+    """An array whose parts compress differently keeps the good parts compressed
+    and the others as they are (issue #44)."""
+
+    def setUp(self):
+        self.ser = PickleOOBSerializer()
+
+    def check(self, array, max_stored):
+        data = self.ser.dumps(array)
+        self.assertEqual(buffer_codecs(data), [1])
+        self.assertLess(len(data), max_stored)
+        np.testing.assert_array_equal(self.ser.loads(data), array)
+
+    def test_compressible_start(self):
+        self.check(np.concatenate([np.zeros(PIECE, np.uint8), noise(3 * PIECE)]), 3.1 * PIECE)
+
+    def test_compressible_end(self):
+        self.check(np.concatenate([noise(3 * PIECE), np.zeros(PIECE, np.uint8)]), 3.1 * PIECE)
+
+    def test_compressible_middle_of_an_uneven_size(self):
+        self.check(np.concatenate([noise(PIECE), np.zeros(PIECE, np.uint8), noise(PIECE + 12345)]),
+                   2.1 * PIECE)
+
+    def test_a_piece_that_starts_badly_is_still_compressed(self):
+        # A table's columns follow each other: a piece often starts with the
+        # end of the previous column.
+        self.check(np.concatenate([noise(MIB), np.zeros(PIECE - MIB, np.uint8)]), PIECE / 2)
+
+    def test_item_size_that_does_not_divide_a_piece(self):
+        record = np.dtype([("a", "u1", 3)])
+        array = np.concatenate([np.zeros(PIECE, np.uint8), noise(2 * PIECE)])[:3 * (PIECE - 1)]
+        self.check(array.view(record), 2.1 * PIECE)
+
+    def test_fortran_order(self):
+        array = np.asfortranarray(np.zeros((PIECE // 4, 2), np.float64))
+        array[:, 1] = np.random.default_rng(0).standard_normal(PIECE // 4)
+        self.check(array, 2.1 * PIECE)
+
+    def test_raw_pieces_are_not_copied(self):
+        array = np.concatenate([np.zeros(PIECE, np.uint8), noise(2 * PIECE)])
+        chunks = self.ser.dumps_chunks(array)
+        self.assertTrue(any(np.shares_memory(np.frombuffer(c, np.uint8), array) for c in chunks[1:]))
+
+    def test_all_noise_stays_one_raw_buffer(self):
+        self.assertEqual(buffer_codecs(self.ser.dumps(noise(2 * PIECE))), [0])
+
+    def test_through_a_cache(self):
+        array = np.concatenate([noise(PIECE), np.zeros(PIECE, np.uint8), noise(PIECE)])
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Cache(tmp, serializer=self.ser)
+            cache["a"] = {"x": array, "y": np.arange(100_000)}
+            self.assertLess(cache.size(), 2.1 * PIECE)
+            result = cache["a"]
+            np.testing.assert_array_equal(result["x"], array)
+            np.testing.assert_array_equal(result["y"], np.arange(100_000))
+            del result
+            gc.collect()
+            cache.close()
+
+
 class TestOnDiskFormat(unittest.TestCase):
     """The pickle-oob layout is persisted in existing caches: a value packed by
     hand, following the documented layout, must load."""
@@ -311,10 +380,9 @@ class TestErrorPaths(unittest.TestCase):
                 compress_buffer(data, 8, bad_ratio)
 
     @unittest.skipUnless(BLOSC2_AVAILABLE, "built without blosc2")
-    def test_a_buffer_that_compresses_only_at_its_start_is_kept_raw(self):
+    def test_a_small_buffer_that_compresses_only_at_its_start_is_kept_raw(self):
         from pysciqlop_cache._pysciqlop_cache import compress_buffer
-        data = np.concatenate([np.zeros(256 * 1024, np.uint8),
-                               np.random.default_rng(0).integers(0, 256, 4 << 20, np.uint8)])
+        data = np.concatenate([np.zeros(256 * 1024, np.uint8), noise(4 * MIB)])
         self.assertIsNone(compress_buffer(data, 1, 2.0))
 
     @unittest.skipUnless(BLOSC2_AVAILABLE, "built without blosc2")
