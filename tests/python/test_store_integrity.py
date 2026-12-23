@@ -1012,5 +1012,28 @@ class ClosedStoreIteration(_TempStore):
                     list(store)
 
 
+class CheckOnlyReads(unittest.TestCase):
+    """check() took the write lock while counting entries and looking at orphaned
+    files, so it waited for writers and kept them out."""
+
+    def test_check_does_not_wait_for_a_writer(self):
+        for cls in (Cache, Index):
+            with self.subTest(cls.__name__), tempfile.TemporaryDirectory() as tmp:
+                writer, reader = cls(tmp), cls(tmp)
+                writer["a"] = 1
+                (Path(tmp) / "orphan").write_bytes(b"x")
+                results = []
+                check = threading.Thread(target=lambda: results.append(reader.check().orphaned_files))
+                with writer.transact():
+                    writer["b"] = 2
+                    check.start()
+                    check.join(5)
+                    self.assertEqual(results, [1])
+                self.assertEqual(reader.check(fix=True).orphaned_files, 1)
+                self.assertTrue(reader.check().ok)
+                writer.close()
+                reader.close()
+
+
 if __name__ == "__main__":
     unittest.main()

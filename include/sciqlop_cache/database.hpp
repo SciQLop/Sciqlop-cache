@@ -473,6 +473,15 @@ public:
         _timeout = std::chrono::milliseconds(timeout_ms);
         return sqlite3_busy_handler(db, &_wait, this);
     }
+
+    // Runs `f` with a shorter timeout.
+    void at_most(std::chrono::milliseconds timeout, auto&& f)
+    {
+        static_assert(noexcept(f()), "the usual timeout would not come back");
+        const auto usual = std::exchange(_timeout, std::min(_timeout, timeout));
+        f();
+        _timeout = usual;
+    }
 };
 
 class Database
@@ -545,6 +554,8 @@ public:
         }
         return true;
     }
+
+    BusyWait& busy_wait() noexcept { return _busy_wait; }
 
     inline bool close()
     {

@@ -3,11 +3,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 #include "../common.hpp"
 #include "sciqlop_cache/sciqlop_cache.hpp"
@@ -163,6 +165,29 @@ TEST_CASE("on a slow disk, a WAL that can't restart doesn't make every write syn
     writer.join();
     REQUIRE(syncs_here > 0);
     REQUIRE(syncs_here < 50);
+}
+
+TEST_CASE("the WAL starts again while several writers never pause")
+{
+    AutoCleanDirectory dir("sync");
+    constexpr std::size_t value_size = 8000, enough = 400'000'000;
+    std::atomic<std::size_t> written { 0 };
+    sync_duration_ms = 50; // the others write during each checkpoint
+    const auto end = Clock::now() + 20s;
+    std::deque<Cache> caches;
+    for (int w = 0; w < 3; ++w)
+        caches.emplace_back(dir.path() / "c");
+    std::vector<std::thread> writers;
+    for (int w = 0; w < 3; ++w)
+        writers.emplace_back([&, w] {
+            for (int i = 0; written < enough && Clock::now() < end; ++i, written += value_size)
+                caches[w].set(std::to_string(w) + "-" + std::to_string(i % 500), std::string(value_size, 'v'));
+        });
+    for (auto& writer : writers)
+        writer.join();
+    sync_duration_ms = 0;
+    const auto wal = dir.path() / "c" / (std::string(Cache::db_fname) + "-wal");
+    REQUIRE(std::filesystem::file_size(wal) < enough / 2);
 }
 
 TEST_CASE("the checkpoint of a big WAL syncs")

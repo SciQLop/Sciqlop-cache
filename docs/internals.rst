@@ -187,8 +187,8 @@ The background thread
 Each store runs a background thread that, about once per second:
 
 1. checkpoints the WAL without blocking writers (under heavy writes, the writer's own
-   checkpoint keeps the WAL around 16 MB, unless several processes write nonstop to a
-   slow disk);
+   checkpoint keeps the WAL around 16 MB, or around 70 MB when several processes write
+   nonstop: see :ref:`big-wal`);
 2. writes out the reads recorded since the last tick (see below);
 3. deletes expired entries and, when ``max_size`` is exceeded, evicts the
    least-recently-used entries, 1000 per transaction so other writers get their turn;
@@ -217,6 +217,26 @@ sync, without the write lock, although other threads using the same store object
 for the checkpoint of a big WAL. The price: a
 power cut within about a second of a checkpoint can damage the database, and the cache then
 starts again empty. ``Index`` and ``FanoutIndex`` keep ``NORMAL``.
+
+.. _big-wal:
+
+Several processes that never pause
+==================================
+
+SQLite can start the WAL again from its beginning only once all of it is copied to the
+database. While other processes write, a normal checkpoint never gets there, and the WAL
+grew by 150 MB per second with three of them. So when it passes 64 MB, a ``Cache``
+finishes the job in two steps:
+
+1. a normal checkpoint copies most of it and syncs, without the write lock;
+2. a second one takes the write lock and copies what was added meanwhile, without
+   syncing. That takes a few milliseconds.
+
+The second step waits for older reads to end, for 50 ms at most, and tries again 5 s
+later at the earliest. So the WAL still grows during one very long read, as with any
+SQLite database. ``Index`` and ``FanoutIndex`` skip the second step, since without a sync
+a power cut could damage them: there the WAL still grows while several processes write
+without a pause.
 
 Tests
 =====
