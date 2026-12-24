@@ -227,6 +227,7 @@ class OtherWriter
 {
     std::mutex _mutex;
     sqlite3* _db = nullptr;
+    int _wal_pages = 0;
 
 public:
     explicit OtherWriter(const std::filesystem::path& db)
@@ -234,15 +235,23 @@ public:
         sqlite3_open(db.c_str(), &_db);
         sqlite3_busy_timeout(_db, 100);
         // Its checkpoints do nothing before it has read something.
-        sqlite3_exec(_db, "PRAGMA wal_autocheckpoint=0; PRAGMA synchronous=OFF; SELECT count(*) FROM meta;",
-                     nullptr, nullptr, nullptr);
+        sqlite3_exec(_db, "PRAGMA synchronous=OFF; SELECT count(*) FROM meta;", nullptr, nullptr, nullptr);
+        // Instead of its own checkpoints.
+        sqlite3_wal_hook(_db, [](void* wal_pages, sqlite3*, const char*, int pages) {
+            *static_cast<int*>(wal_pages) = pages;
+            return SQLITE_OK;
+        }, &_wal_pages);
     }
     ~OtherWriter() { sqlite3_close(_db); }
-    void write()
+    // Returns how much of the WAL is in use: the file never shrinks.
+    int write()
     {
         std::lock_guard lock(_mutex);
         sqlite3_exec(_db, "INSERT OR REPLACE INTO meta VALUES ('x', random());", nullptr, nullptr, nullptr);
+        return _wal_pages;
     }
+    void begin() { sqlite3_exec(_db, "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr); }
+    void commit() { sqlite3_exec(_db, "COMMIT;", nullptr, nullptr, nullptr); }
     void checkpoint()
     {
         sqlite3_exec(_db, "PRAGMA synchronous=NORMAL;", nullptr, nullptr, nullptr);
@@ -320,6 +329,56 @@ TEST_CASE("a big WAL starts again soon after two checkpoints met")
     during_wal_sync = during_database_sync = nullptr;
     REQUIRE(has_the_lock);
     REQUIRE(size_after < 4 * size); // about 8 with the 5 s
+}
+
+// The checkpoint that needs the write lock then does what it can without, but says
+// BUSY as it does behind a long read: the store waited 5 s too, and a Cache didn't
+// sync what was copied.
+TEMPLATE_TEST_CASE("a big WAL starts again soon after a long transaction", "", Cache, Index)
+{
+    AutoCleanDirectory dir("sync");
+    TestType(dir.path() / "s").close();
+    const auto db = dir.path() / "s" / Cache::db_fname, wal = std::filesystem::path(db.string() + "-wal");
+    OtherWriter other(db);
+    const auto this_thread = std::this_thread::get_id();
+    std::atomic<bool> in_transaction { false };
+    bool expecting = true;
+    int syncs_meanwhile = 0;
+    during_wal_sync = [&] { // when a checkpoint starts
+        if (in_transaction && std::this_thread::get_id() == this_thread)
+            return;
+        const int pages = other.write(); // so that it doesn't reach the end
+        if (std::this_thread::get_id() != this_thread || !expecting || pages < 16'100)
+            return;
+        other.begin();
+        in_transaction = true;
+    };
+    during_database_sync = [&] {
+        if (std::this_thread::get_id() == this_thread && in_transaction)
+            ++syncs_meanwhile;
+    };
+    TestType store(dir.path() / "s");
+    std::size_t i = 0;
+    const auto write_until = [&](auto&& done) {
+        for (; !done(); ++i)
+            store.set("k" + std::to_string(i % 500), changing_value(i));
+    };
+    // Several times: the background thread can be running a checkpoint just then.
+    for (int attempt = 0; attempt < 5 && syncs_meanwhile == 0; ++attempt)
+    {
+        write_until([&] { return in_transaction || i * 8000 > too_much; });
+        other.commit();
+        in_transaction = false;
+    }
+    expecting = false;
+    const auto met_at = i;
+    const auto size = std::filesystem::file_size(wal);
+    write_until([&] { return (i - met_at) * 8000 > 4 * size; });
+    const auto size_after = std::filesystem::file_size(wal);
+    store.close();
+    during_wal_sync = during_database_sync = nullptr;
+    REQUIRE(syncs_meanwhile > 0);
+    REQUIRE(size_after < 4 * size);
 }
 
 TEST_CASE("the checkpoint of a big WAL syncs")

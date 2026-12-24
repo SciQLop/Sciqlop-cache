@@ -243,7 +243,8 @@ Three processes that store 8 KB values without a pause reach about 30 MB on a fa
 
 The second step waits for older reads to end, for 50 ms at most, and tries again 5 s
 later at the earliest. So the WAL still grows during one very long read, as with any
-SQLite database.
+SQLite database. When a long transaction is in the way instead, such as a big
+``set_many()``, the store tries again soon.
 
 Tests
 =====
