@@ -611,17 +611,18 @@ class _Store : private Policies..., private _ForkAware
     static void _catch_up(sqlite3* db, _CheckpointState& state)
     {
         using namespace std::chrono_literals;
-        int rc = SQLITE_OK, pages = -1;
+        int pages = -1, copied = -1; // still -1 after if another connection runs a checkpoint
         if (!_disposable)
             _sync_database(db);
         state.busy.at_most(50ms, [&]() noexcept {
-            rc = sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_FULL, &pages, nullptr);
+            sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_FULL, &pages, &copied);
         });
-        // Still -1 if another connection runs a checkpoint: that one is soon over.
-        const bool readers_in_the_way = rc != SQLITE_OK && pages >= 0;
-        if (readers_in_the_way)
+        // Not when a long transaction or another checkpoint was: those are soon over.
+        const bool a_read_was_in_the_way = copied < pages;
+        if (a_read_was_in_the_way)
             state.next_catch_up = _Clock::now() + 5s;
-        if (rc == SQLITE_OK && _disposable)
+        // Even if it returned BUSY: without the write lock it still copies, as a PASSIVE one.
+        if (_disposable && copied > 0)
             _sync_database(db);
     }
 
