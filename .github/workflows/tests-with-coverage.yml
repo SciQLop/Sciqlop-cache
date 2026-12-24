@@ -1,6 +1,6 @@
 name: Tests Linux with coverage
 
-on: [push]
+on: [push, pull_request]
 
 jobs:
   build:
@@ -51,6 +51,8 @@ jobs:
           python3 -m coverage report
           python3 -m coverage xml -o python-coverage.xml
       - name: Upload coverage to Codecov
+        # The token isn't available to forks and their PRs.
+        if: github.event_name == 'push' && github.repository == 'SciQLop/Sciqlop-cache'
         uses: codecov/codecov-action@v4
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
