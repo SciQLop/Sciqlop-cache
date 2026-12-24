@@ -24,7 +24,7 @@ static std::string watched_db; // empty: don't count
 static std::atomic<int> syncs { 0 }, syncs_under_the_lock { 0 };
 static std::atomic<int> sync_duration_ms { 0 };
 static std::atomic<int> database_syncs { 0 };
-static std::function<void()> during_wal_sync; // set while no thread syncs
+static std::function<void()> during_wal_sync, during_database_sync; // set while no thread syncs
 static thread_local int syncs_here = 0;
 static thread_local bool probing = false;
 
@@ -65,7 +65,11 @@ static bool is_database(int fd)
 static int count_sync(long call, int fd)
 {
     if (is_database(fd))
+    {
         ++database_syncs;
+        if (during_database_sync)
+            during_database_sync();
+    }
     else if (during_wal_sync)
         during_wal_sync();
     if (const auto path = probing ? std::string {} : watched(); !path.empty())
@@ -182,34 +186,40 @@ TEST_CASE("on a slow disk, a WAL that can't restart doesn't make every write syn
     REQUIRE(syncs_here < 50);
 }
 
+// SQLite doesn't write the pages of a value that didn't change.
+static std::string changing_value(std::size_t i) { return std::string(8000, static_cast<char>('a' + i % 26)); }
+
 // A WAL that never starts again holds everything written. How big it gets before
-// it does depends on the disk, so the tests write until then.
+// it does depends on the disk, so the tests write until then, or give up before
+// they fill it.
+static constexpr std::size_t too_much = 1'200'000'000;
+
 static bool started_again(const std::filesystem::path& store, std::size_t written)
 {
     return written > 150'000'000
         && std::filesystem::file_size(store / (std::string(Cache::db_fname) + "-wal")) < written / 2;
 }
 
-TEST_CASE("the WAL starts again while several writers never pause")
+TEMPLATE_TEST_CASE("the WAL starts again while several writers never pause", "", Cache, Index)
 {
     AutoCleanDirectory dir("sync");
-    constexpr std::size_t value_size = 8000;
     std::atomic<std::size_t> written { 0 };
-    sync_duration_ms = 50; // the others write during each checkpoint
+    sync_duration_ms = 10; // the others write during each checkpoint
+    const auto done = [&] { return started_again(dir.path() / "c", written); };
     const auto end = Clock::now() + 40s;
-    std::deque<Cache> caches;
+    std::deque<TestType> stores;
     for (int w = 0; w < 3; ++w)
-        caches.emplace_back(dir.path() / "c");
+        stores.emplace_back(dir.path() / "c");
     std::vector<std::thread> writers;
     for (int w = 0; w < 3; ++w)
         writers.emplace_back([&, w] {
-            for (int i = 0; !started_again(dir.path() / "c", written) && Clock::now() < end; ++i, written += value_size)
-                caches[w].set(std::to_string(w) + "-" + std::to_string(i % 500), std::string(value_size, 'v'));
+            for (int i = 0; !done() && written < too_much && Clock::now() < end; ++i, written += 8000)
+                stores[w].set(std::to_string(w) + "-" + std::to_string(i % 500), changing_value(i));
         });
     for (auto& writer : writers)
         writer.join();
     sync_duration_ms = 0;
-    REQUIRE(started_again(dir.path() / "c", written));
+    REQUIRE(done());
 }
 
 // Runs SQL from other threads' checkpoints, like another process would.
@@ -222,14 +232,21 @@ public:
     explicit OtherWriter(const std::filesystem::path& db)
     {
         sqlite3_open(db.c_str(), &_db);
-        sqlite3_busy_timeout(_db, 5000);
-        sqlite3_exec(_db, "PRAGMA wal_autocheckpoint=0; PRAGMA synchronous=OFF;", nullptr, nullptr, nullptr);
+        sqlite3_busy_timeout(_db, 100);
+        // Its checkpoints do nothing before it has read something.
+        sqlite3_exec(_db, "PRAGMA wal_autocheckpoint=0; PRAGMA synchronous=OFF; SELECT count(*) FROM meta;",
+                     nullptr, nullptr, nullptr);
     }
     ~OtherWriter() { sqlite3_close(_db); }
     void write()
     {
         std::lock_guard lock(_mutex);
         sqlite3_exec(_db, "INSERT OR REPLACE INTO meta VALUES ('x', random());", nullptr, nullptr, nullptr);
+    }
+    void checkpoint()
+    {
+        sqlite3_exec(_db, "PRAGMA synchronous=NORMAL;", nullptr, nullptr, nullptr);
+        sqlite3_wal_checkpoint_v2(_db, nullptr, SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
     }
 };
 
@@ -246,13 +263,63 @@ TEST_CASE("a WAL that starts again leaves a synced database behind")
     database_syncs = 0;
     std::size_t written = 0;
     const auto done = [&] { return started_again(cache.path(), written) && database_syncs > 0; };
-    for (const auto end = Clock::now() + 40s; !done() && Clock::now() < end; written += 8000)
-        cache.set("k" + std::to_string(written / 8000 % 500), std::string(8000, 'v'));
+    for (const auto end = Clock::now() + 40s; !done() && written < too_much && Clock::now() < end; written += 8000)
+        cache.set("k" + std::to_string(written / 8000 % 500), changing_value(written / 8000));
     const bool was_done = done(); // close() syncs the database too
     cache.close();
     during_wal_sync = nullptr;
     REQUIRE(was_done);
     REQUIRE(syncs_under_the_lock == 0);
+}
+
+// It used to wait 5 s, as it does for a long read, while the WAL grew.
+TEST_CASE("a big WAL starts again soon after two checkpoints met")
+{
+    AutoCleanDirectory dir("sync");
+    Index index(dir.path() / "i");
+    const auto db = index.path() / Index::db_fname, wal = std::filesystem::path(db.string() + "-wal");
+    OtherWriter other(db), checkpointer(db);
+    const auto this_thread = std::this_thread::get_id();
+    bool met = false;
+    std::thread other_checkpoint;
+    std::atomic<std::thread::id> other_id {};
+    std::atomic<bool> has_the_lock { false }, release { false };
+    during_wal_sync = [&] {
+        other.write(); // so that no checkpoint reaches the end
+        if (std::this_thread::get_id() != other_id)
+            return;
+        has_the_lock = true;
+        while (!release)
+            std::this_thread::sleep_for(1ms);
+    };
+    // Between the two checkpoints of a big WAL.
+    during_database_sync = [&] {
+        if (std::this_thread::get_id() != this_thread || std::exchange(met, true))
+            return;
+        other_checkpoint = std::thread([&] {
+            other_id = std::this_thread::get_id();
+            checkpointer.checkpoint();
+        });
+        for (const auto end = Clock::now() + 5s; !has_the_lock && Clock::now() < end;)
+            std::this_thread::sleep_for(1ms);
+    };
+    std::size_t i = 0;
+    const auto write_until = [&](auto&& done) {
+        for (; !done(); ++i)
+            index.set("k" + std::to_string(i % 500), changing_value(i));
+    };
+    write_until([&] { return met || i * 8000 > too_much; });
+    const auto met_at = i;
+    const auto size = std::filesystem::file_size(wal);
+    release = true;
+    if (other_checkpoint.joinable())
+        other_checkpoint.join();
+    write_until([&] { return (i - met_at) * 8000 > 4 * size; });
+    const auto size_after = std::filesystem::file_size(wal);
+    index.close();
+    during_wal_sync = during_database_sync = nullptr;
+    REQUIRE(has_the_lock);
+    REQUIRE(size_after < 4 * size); // about 8 with the 5 s
 }
 
 TEST_CASE("the checkpoint of a big WAL syncs")

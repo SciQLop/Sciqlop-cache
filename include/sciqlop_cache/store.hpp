@@ -508,15 +508,6 @@ class _Store : private Policies..., private _ForkAware
         R"(
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=NORMAL;
-            -- The background thread's PASSIVE checkpoint backfills frames but
-            -- cannot reset the WAL while this connection keeps writing
-            -- (checkpoint starvation). Letting the writer connection run its
-            -- own autocheckpoint once the WAL exceeds 4000 pages (~16 MB)
-            -- finishes the small remainder and lets the next transaction
-            -- restart the WAL. Measured: WAL bounded at ~18 MB and flat
-            -- throughput vs an 8.9 GB WAL before. A store that can start
-            -- again replaces both settings: _sync_only_checkpoints().
-            PRAGMA wal_autocheckpoint=4000;
             PRAGMA cache_size=10000;
             PRAGMA temp_store=MEMORY;
             PRAGMA mmap_size=268435456;
@@ -534,7 +525,7 @@ class _Store : private Policies..., private _ForkAware
             try
             {
                 _db.open(this->cache_path / db_fname, init_stmts, _busy_timeout_ms);
-                _sync_only_checkpoints();
+                _run_own_checkpoints();
                 _create_or_upgrade_schema();
                 _compile_statements();
                 _seed_access_seq();
@@ -603,27 +594,35 @@ class _Store : private Policies..., private _ForkAware
         sqlite3_exec(db, "PRAGMA synchronous=NORMAL;", nullptr, nullptr, nullptr);
         sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_PASSIVE, &pages, nullptr);
         _set_commit_syncs(db);
-        if (_disposable && pages > _big_wal_pages && _Clock::now() >= state.next_catch_up)
+        if (pages > _big_wal_pages && _Clock::now() >= state.next_catch_up)
             _catch_up(db, state);
     }
 
     // While others write, a PASSIVE checkpoint never reaches the end of the WAL, so
     // no writer can start it again: it grew by 150 MB/s with 3 processes. A FULL one
-    // takes the write lock to copy what they added meanwhile (a few ms). It doesn't
-    // sync: every writer would wait for the disk. We do it right after, since the
-    // WAL can now start again and no longer protects what was copied. With the lock
-    // it also waits for older reads to end: briefly, and rarely if one is long.
+    // takes the write lock to copy what they added meanwhile (a few ms). With the
+    // lock it also waits for older reads to end: briefly, and rarely if one is long.
+    //
+    // For a store that can start again it doesn't sync: every writer would wait for
+    // the disk. We do it right after, since the WAL can now start again and no
+    // longer protects what was copied. A power cut in between would damage an Index,
+    // so there it syncs, but we first sync what the PASSIVE one copied: that leaves
+    // little to do under the lock.
     static void _catch_up(sqlite3* db, _CheckpointState& state)
     {
         using namespace std::chrono_literals;
-        int rc = SQLITE_OK;
-        state.busy.at_most(50ms, [&]() noexcept {
-            rc = sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_FULL, nullptr, nullptr);
-        });
-        if (rc == SQLITE_OK)
+        int rc = SQLITE_OK, pages = -1;
+        if (!_disposable)
             _sync_database(db);
-        else
+        state.busy.at_most(50ms, [&]() noexcept {
+            rc = sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_FULL, &pages, nullptr);
+        });
+        // Still -1 if another connection runs a checkpoint: that one is soon over.
+        const bool readers_in_the_way = rc != SQLITE_OK && pages >= 0;
+        if (readers_in_the_way)
             state.next_catch_up = _Clock::now() + 5s;
+        if (rc == SQLITE_OK && _disposable)
+            _sync_database(db);
     }
 
     // Takes no lock.
@@ -634,14 +633,14 @@ class _Store : private Policies..., private _ForkAware
             file->pMethods->xSync(file, SQLITE_SYNC_NORMAL);
     }
 
-    void _sync_only_checkpoints()
+    // The background thread's checkpoints alone can't let the WAL start again while
+    // this connection keeps writing (8.9 GB measured): it finishes them itself.
+    void _run_own_checkpoints()
     {
-        if constexpr (_disposable)
-        {
-            _set_commit_syncs(_db.get());
-            // Replaces wal_autocheckpoint, which would not sync either.
-            sqlite3_wal_hook(_db.get(), &_checkpoint_big_wal, this);
-        }
+        _set_commit_syncs(_db.get());
+        // Replaces wal_autocheckpoint, which tries again at every commit and, for a
+        // store that can start again, would not sync.
+        sqlite3_wal_hook(_db.get(), &_checkpoint_big_wal, this);
     }
 
     // After a commit, once the write lock is released. While other processes write,

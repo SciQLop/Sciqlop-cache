@@ -187,8 +187,8 @@ The background thread
 Each store runs a background thread that, about once per second:
 
 1. checkpoints the WAL without blocking writers (under heavy writes, the writer's own
-   checkpoint keeps the WAL around 16 MB, or around 70 MB when several processes write
-   nonstop: see :ref:`big-wal`);
+   checkpoint keeps the WAL around 16 MB, more on a slow disk or when several processes
+   write nonstop: see :ref:`big-wal`);
 2. writes out the reads recorded since the last tick (see below);
 3. deletes expired entries and, when ``max_size`` is exceeded, evicts the
    least-recently-used entries, 1000 per transaction so other writers get their turn;
@@ -205,7 +205,7 @@ Durability settings
 ===================
 
 Connections run with ``journal_mode=WAL``, ``synchronous=NORMAL``,
-``wal_autocheckpoint=4000``, ``cache_size=10000``, ``temp_store=MEMORY``,
+``cache_size=10000``, ``temp_store=MEMORY``,
 ``mmap_size=256MB``, ``recursive_triggers=ON`` and a 600 s busy timeout.
 ``synchronous=NORMAL`` trades the durability of the very last transaction on a power
 loss for much higher throughput. A process crash or a clean exit loses nothing.
@@ -225,22 +225,25 @@ Several processes that never pause
 
 SQLite can start the WAL again from its beginning only once all of it is copied to the
 database. While other processes write, a normal checkpoint never gets there, and the WAL
-grew by 150 MB per second with three of them. So when it passes 64 MB, a ``Cache``
-finishes the job in three steps:
+grew by 150 MB per second with three of them. So when it passes 64 MB, a store
+finishes the job. A ``Cache`` does it in three steps:
 
 1. a normal checkpoint copies most of it and syncs, without the write lock;
 2. a second one takes the write lock and copies what was added meanwhile, without
    syncing. That takes a few milliseconds;
 3. the database file is synced, without the lock.
 
-The WAL then usually stays around 70 MB, and can reach a few hundred for a moment when
-the second step fails.
+A power cut before the third step could damage the database. An ``Index`` can't start
+again, so it syncs the database before the second step, and once more during it: other
+processes then wait for the disk, but little is left to sync.
+
+How big the WAL gets depends on the disk, since more is written while a slow one syncs.
+Three processes that store 8 KB values without a pause reach about 30 MB on a fast disk,
+100 to 150 MB when a sync takes 10 ms, and a few hundred when it takes 50 ms.
 
 The second step waits for older reads to end, for 50 ms at most, and tries again 5 s
 later at the earliest. So the WAL still grows during one very long read, as with any
-SQLite database. ``Index`` and ``FanoutIndex`` stop after the first step, since a
-power cut before the third could damage them: there the WAL still grows while several processes write
-without a pause.
+SQLite database.
 
 Tests
 =====
