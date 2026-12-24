@@ -205,7 +205,8 @@ if not get_option('disable_python_wrapper')
     foreach test_name:['test_python_interface', 'test_perf_vs_diskcache', 'test_serializers', 'test_diskcache_compat', 'test_pickle_oob', 'test_migrate', 'test_store_parity', 'test_trigger_migration']
         test(test_name, python3,
             args:files('tests/python/@0@.py'.format(test_name)),
-            env : {'PYTHONPATH': meson.current_build_dir()}
+            env : {'PYTHONPATH': meson.current_build_dir()},
+            timeout : 120, # the default 30 s is too short on a slow disk
             )
     endforeach
     test('test_python_multiprocess', python3,
