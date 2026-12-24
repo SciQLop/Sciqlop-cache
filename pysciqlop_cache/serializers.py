@@ -179,13 +179,32 @@ def _datetime_from_int64(ints: Any, dtype: Any) -> Any:
     return ints.view(dtype)
 
 
+def _has_gaps(array: Any) -> bool:
+    return not (array.flags.c_contiguous or array.flags.f_contiguous)
+
+
+def _packed(array: Any) -> Any:
+    # Not order="K": with swapped axes its result is neither C nor F contiguous.
+    order = "F" if abs(array.strides[0]) < abs(array.strides[-1]) else "C"
+    return array.copy(order=order)
+
+
 class _OOBPickler(pickle.Pickler):
-    # numpy only exports plain numeric dtypes as PickleBuffer; datetime64 and
-    # timedelta64 would silently fall back in-band (a full copy under the GIL).
+    # numpy only exports contiguous arrays of plain numeric dtypes as PickleBuffer;
+    # the others would silently fall back in-band (full copies under the GIL, and
+    # no compression): datetime64, timedelta64, and some columns of a table.
+    def __init__(self, *args: Any, min_buffer: int, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self._min_buffer = min_buffer
+
     def reducer_override(self, obj: Any) -> Any:
         np = sys.modules.get("numpy")
-        if np is not None and type(obj) is np.ndarray and obj.dtype.kind in "mM":
+        if np is None or type(obj) is not np.ndarray:
+            return NotImplemented
+        if obj.dtype.kind in "mM":
             return _datetime_from_int64, (obj.view("i8"), obj.dtype)
+        if obj.nbytes >= self._min_buffer and not obj.dtype.hasobject and _has_gaps(obj):
+            return _packed(obj).__reduce_ex__(5)
         return NotImplemented
 
 
@@ -247,7 +266,7 @@ class PickleOOBSerializer:
             return False
 
         out = io.BytesIO()
-        _OOBPickler(out, protocol=5, buffer_callback=keep_in_band).dump(value)
+        _OOBPickler(out, protocol=5, buffer_callback=keep_in_band, min_buffer=self.MIN_OOB_BUFFER).dump(value)
         header = out.getvalue()
         if not buffers:
             return header

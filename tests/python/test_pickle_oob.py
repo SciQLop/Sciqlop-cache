@@ -296,6 +296,58 @@ class TestCompressionPerPiece(unittest.TestCase):
             cache.close()
 
 
+class TestNonContiguousArrays(unittest.TestCase):
+    """numpy pickles an array with gaps, such as some columns of a table, in-band:
+    never compressed, and copied several times."""
+
+    def setUp(self):
+        self.ser = PickleOOBSerializer()
+
+    def check(self, array, stored=None):
+        data = self.ser.dumps(array)
+        self.assertEqual(len(buffer_codecs(data)), 1)
+        self.assertLess(len(data), (stored or array.nbytes) + 1024)
+        result = self.ser.loads(data)
+        self.assertEqual((result.dtype, result.shape), (array.dtype, array.shape))
+        np.testing.assert_array_equal(result, array)
+        self.assertTrue(result.flags.writeable)
+        return result
+
+    def test_some_columns_of_a_table_stay_in_column_order(self):
+        table = np.asfortranarray(np.random.rand(20_000, 8))
+        self.assertTrue(self.check(table[100:19_000, 1:5]).flags.f_contiguous)
+
+    def test_some_columns_of_rows(self):
+        self.assertTrue(self.check(np.random.rand(20_000, 8)[:, 1:5]).flags.c_contiguous)
+
+    def test_they_compress(self):
+        table = np.asfortranarray(np.repeat(np.arange(100_000.0)[:, None], 8, axis=1))
+        self.check(table[1:, ::2], stored=table.nbytes / 8)
+
+    def test_other_layouts(self):
+        cube = np.random.rand(40, 50, 60)
+        for name, array in {
+            "every other item": np.arange(100_000.0)[::2],
+            "backwards": np.arange(100_000.0)[::-1],
+            "swapped axes": cube.transpose(1, 0, 2),
+            "swapped axes with gaps": cube.transpose(2, 0, 1)[::2],
+            "repeated": np.broadcast_to(np.arange(200.0), (300, 200)),
+            "dates": np.arange(100_000).astype("datetime64[ns]")[::2],
+            "one field": np.zeros(50_000, [("a", "f8"), ("b", "i2")])["a"],
+        }.items():
+            with self.subTest(name):
+                self.check(array)
+
+    def test_objects_still_go_through_pickle(self):
+        array = np.array([str(i) for i in range(40_000)], dtype=object)[::2]
+        np.testing.assert_array_equal(self.ser.loads(self.ser.dumps(array)), array)
+
+    def test_the_same_array_twice_is_stored_once(self):
+        array = np.random.rand(100_000)[::2]
+        first, second = self.ser.loads(self.ser.dumps([array, array]))
+        self.assertIs(first, second)
+
+
 class TestOnDiskFormat(unittest.TestCase):
     """The pickle-oob layout is persisted in existing caches: a value packed by
     hand, following the documented layout, must load."""

@@ -249,9 +249,9 @@ comes after.
   and 0.48 s for diskcache). From 100 MB the default serializer reads slower than
   diskcache: its copy into the pickle runs with the GIL held.
 - **The sensor data** is a slice of a bigger column-ordered array, so its bytes aren't
-  contiguous in memory. numpy then keeps them inside the pickle, and pickle-oob can
-  neither compress them nor skip the copies. Storing ``values.copy(order="K")`` instead
-  avoids that: the 400 MB value takes 51 % on disk instead of 89 %.
+  contiguous in memory. In v0.5.0, which these charts show, they stay inside the pickle:
+  not compressed, and copied several times. Later versions copy such an array once and
+  store it like the others: the 400 MB value takes 51 % on disk instead of 89 %.
 - **Very large reads and huge pages:** a decoded array is fresh memory, and numpy asks
   the kernel for 2 MB pages for it. When free memory is fragmented, the kernel tries to
   compact it on every page fault, fails, and falls back to 4 KB pages: with 24 GB of
