@@ -239,7 +239,8 @@ processes then wait for the disk, but little is left to sync.
 
 How big the WAL gets depends on the disk, since more is written while a slow one syncs.
 Three processes that store 8 KB values without a pause reach about 30 MB on a fast disk,
-100 to 150 MB when a sync takes 10 ms, and a few hundred when it takes 50 ms.
+and 100 to 150 MB when a sync takes 10 ms. When it takes 50 ms, a ``Cache`` reaches about
+120 MB and an ``Index`` 280 MB.
 
 The second step waits for older reads to end, for 50 ms at most, and tries again 5 s
 later at the earliest. So the WAL still grows during one very long read, as with any

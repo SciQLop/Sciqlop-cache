@@ -622,7 +622,8 @@ class _Store : private Policies..., private _ForkAware
         if (a_read_was_in_the_way)
             state.next_catch_up = _Clock::now() + 5s;
         // Even if it returned BUSY: without the write lock it still copies, as a PASSIVE one.
-        if (_disposable && copied > 0)
+        // Even if copied is 0: another process that starts the WAL again resets it.
+        if (_disposable && pages > 0)
             _sync_database(db);
     }
 
