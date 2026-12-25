@@ -410,6 +410,7 @@ TEMPLATE_TEST_CASE("a big WAL starts again soon after a long transaction", "", C
 // A real one, since it must act while SQLite holds its in-process mutex.
 class OtherProcess
 {
+    std::mutex _mutex;
     int _orders[2], _answers[2];
     pid_t _pid;
 
@@ -455,6 +456,7 @@ public:
     // Returns how much of the WAL is in use.
     int run(const char* sql)
     {
+        std::lock_guard lock(_mutex);
         int pages = 0;
         (void)!write(_orders[1], &sql, sizeof(sql));
         (void)!read(_answers[0], &pages, sizeof(pages));
@@ -473,8 +475,9 @@ static int watched_fcntl(int fd, int command, void* argument)
 }
 
 // Restarting the WAL resets the count of copied pages, which SQLite reads last: the
-// store took it for nothing copied, and nobody synced the database.
-TEST_CASE("a cache syncs what it copied even if the WAL starts again at once")
+// store took it for nothing copied, and nobody synced the database. It also took it
+// for a long read in the way, and let the WAL grow for 5 s.
+TEST_CASE("a cache syncs what it copied, and carries on, even if the WAL starts again at once")
 {
     constexpr auto write_a_page = "INSERT OR REPLACE INTO meta VALUES ('x', random());";
     constexpr int write_lock = 120, first_read_lock = 123; // offsets in the -shm file
@@ -486,9 +489,8 @@ TEST_CASE("a cache syncs what it copied even if the WAL starts again at once")
     bool synced = false;
     auto* const vfs = sqlite3_vfs_find(nullptr);
     during_wal_sync = [&] { // when a checkpoint starts
-        if (std::this_thread::get_id() != this_thread || state != waiting)
-            return;
-        if (other.run(write_a_page) <= 16'000) // so that it doesn't reach the end
+        const int pages = other.run(write_a_page); // so that it doesn't reach the end
+        if (std::this_thread::get_id() != this_thread || state != waiting || pages <= 16'000)
             return;
         other.run("BEGIN IMMEDIATE;");
         state = has_the_lock;
@@ -512,23 +514,33 @@ TEST_CASE("a cache syncs what it copied even if the WAL starts again at once")
     vfs->xSetSystemCall(vfs, "fcntl", reinterpret_cast<sqlite3_syscall_ptr>(watched_fcntl));
     Cache cache(dir.path() / "s");
     std::size_t written = 0;
-    for (; state != started_again && written < too_much; written += 8000)
-    {
+    const auto write_a_value = [&] {
         cache.set("k" + std::to_string(written / 8000 % 500), changing_value(written / 8000));
+        written += 8000;
+    };
+    while (state != started_again && written < too_much)
+    {
+        write_a_value();
         if (state == has_the_lock) // a page too early: the store didn't need the lock
         {
             other.run("COMMIT;");
             state = waiting;
         }
     }
-    const bool synced_in_time = synced; // close() syncs too
+    const bool synced_in_time = synced; // the next checkpoints and close() sync too
+    const auto wal = std::filesystem::path((cache.path() / Cache::db_fname).string() + "-wal");
+    const auto size = std::filesystem::file_size(wal);
+    for (const auto end = written + 4 * size; written < end;)
+        write_a_value();
+    const auto size_after = std::filesystem::file_size(wal);
     cache.close();
     vfs->xSetSystemCall(vfs, "fcntl", nullptr);
     during_wal_sync = during_database_sync = nullptr;
     after_lock_call = nullptr;
-    CAPTURE(written);
+    CAPTURE(written, size, size_after);
     REQUIRE(state == started_again);
     REQUIRE(synced_in_time);
+    REQUIRE(size_after < 2 * size);
 }
 
 TEST_CASE("the checkpoint of a big WAL syncs")
