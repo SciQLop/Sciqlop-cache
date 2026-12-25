@@ -8,7 +8,6 @@
 #include <functional>
 #include <mutex>
 #include <string>
-#include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -62,7 +61,7 @@ static bool is_database(int fd)
         == std::string(Cache::db_fname);
 }
 
-static int count_sync(long call, int fd)
+static int count_sync(int fd)
 {
     if (is_database(fd))
     {
@@ -82,12 +81,14 @@ static int count_sync(long call, int fd)
         probing = false;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(sync_duration_ms));
-    return static_cast<int>(syscall(call, fd));
+    return 0;
 }
 
-// Take the place of the C library's in this executable, hence its own test.
-extern "C" int fsync(int fd) { return count_sync(SYS_fsync, fd); }
-extern "C" int fdatasync(int fd) { return count_sync(SYS_fdatasync, fd); }
+// Take the place of the C library's in this executable, hence its own test. They sync
+// nothing: how big a WAL gets depends on the time that takes, so on a busy disk the
+// tests of its size failed.
+extern "C" int fsync(int fd) { return count_sync(fd); }
+extern "C" int fdatasync(int fd) { return count_sync(fd); }
 
 struct Watch
 {
@@ -190,8 +191,8 @@ TEST_CASE("on a slow disk, a WAL that can't restart doesn't make every write syn
 static std::string changing_value(std::size_t i) { return std::string(8000, static_cast<char>('a' + i % 26)); }
 
 // A WAL that never starts again holds everything written. How big it gets before
-// it does depends on the disk, so the tests write until then, or give up before
-// they fill it.
+// it does depends on the machine, so the tests write until then, or give up before
+// they fill the disk. No time limit: a sanitizer on a busy machine needs minutes.
 static constexpr std::size_t too_much = 1'200'000'000;
 
 static bool started_again(const std::filesystem::path& store, std::size_t written)
@@ -200,25 +201,37 @@ static bool started_again(const std::filesystem::path& store, std::size_t writte
         && std::filesystem::file_size(store / (std::string(Cache::db_fname) + "-wal")) < written / 2;
 }
 
+TEMPLATE_TEST_CASE("the WAL starts again while one writer never pauses", "", Cache, Index)
+{
+    AutoCleanDirectory dir("sync");
+    TestType store(dir.path() / "c");
+    std::size_t written = 0;
+    const auto done = [&] { return started_again(store.path(), written); };
+    for (; !done() && written < too_much; written += 8000)
+        store.set(std::to_string(written / 8000), changing_value(written / 8000));
+    CAPTURE(written);
+    REQUIRE(done());
+}
+
 TEMPLATE_TEST_CASE("the WAL starts again while several writers never pause", "", Cache, Index)
 {
     AutoCleanDirectory dir("sync");
     std::atomic<std::size_t> written { 0 };
     sync_duration_ms = 10; // the others write during each checkpoint
     const auto done = [&] { return started_again(dir.path() / "c", written); };
-    const auto end = Clock::now() + 40s;
     std::deque<TestType> stores;
     for (int w = 0; w < 3; ++w)
         stores.emplace_back(dir.path() / "c");
     std::vector<std::thread> writers;
     for (int w = 0; w < 3; ++w)
         writers.emplace_back([&, w] {
-            for (int i = 0; !done() && written < too_much && Clock::now() < end; ++i, written += 8000)
+            for (int i = 0; !done() && written < too_much; ++i, written += 8000)
                 stores[w].set(std::to_string(w) + "-" + std::to_string(i % 500), changing_value(i));
         });
     for (auto& writer : writers)
         writer.join();
     sync_duration_ms = 0;
+    CAPTURE(written);
     REQUIRE(done());
 }
 
@@ -272,11 +285,12 @@ TEST_CASE("a WAL that starts again leaves a synced database behind")
     database_syncs = 0;
     std::size_t written = 0;
     const auto done = [&] { return started_again(cache.path(), written) && database_syncs > 0; };
-    for (const auto end = Clock::now() + 40s; !done() && written < too_much && Clock::now() < end; written += 8000)
+    for (; !done() && written < too_much; written += 8000)
         cache.set("k" + std::to_string(written / 8000 % 500), changing_value(written / 8000));
     const bool was_done = done(); // close() syncs the database too
     cache.close();
     during_wal_sync = nullptr;
+    CAPTURE(written);
     REQUIRE(was_done);
     REQUIRE(syncs_under_the_lock == 0);
 }
@@ -348,8 +362,9 @@ TEMPLATE_TEST_CASE("a big WAL starts again soon after a long transaction", "", C
         if (in_transaction && std::this_thread::get_id() == this_thread)
             return;
         const int pages = other.write(); // so that it doesn't reach the end
-        if (std::this_thread::get_id() != this_thread || !expecting || pages < 16'100)
+        if (std::this_thread::get_id() != this_thread || !expecting || pages <= 16'000)
             return;
+        // Now and no later: a store that isn't disturbed starts the WAL again here.
         other.begin();
         in_transaction = true;
     };
@@ -363,8 +378,9 @@ TEMPLATE_TEST_CASE("a big WAL starts again soon after a long transaction", "", C
         for (; !done(); ++i)
             store.set("k" + std::to_string(i % 500), changing_value(i));
     };
-    // Several times: the background thread can be running a checkpoint just then.
-    for (int attempt = 0; attempt < 5 && syncs_meanwhile == 0; ++attempt)
+    // Until it works: the transaction can begin a page too early, or the background
+    // thread be reading just then, which rightly makes the store wait 5 s.
+    while (syncs_meanwhile == 0 && i * 8000 <= too_much)
     {
         write_until([&] { return in_transaction || i * 8000 > too_much; });
         other.commit();

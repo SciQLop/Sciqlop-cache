@@ -226,36 +226,6 @@ SCENARIO("Cache schema creates indexes on expire and last_use", "[schema][index]
     }
 }
 
-SCENARIO("WAL does not grow without bound under a continuous writer", "[wal]")
-{
-    GIVEN("a Cache written to continuously until a data or time bound is hit")
-    {
-        AutoCleanDirectory dir("checkpoint_wal_bound");
-        std::size_t written = 0;
-        {
-            Cache cache { dir.path() };
-            const std::string v(8000, 'x');
-            const auto wal = dir.path() / "sciqlop-cache.db-wal";
-            // The slower the disk, the more is written during and between two
-            // checkpoints. But a WAL that never starts again holds all of it.
-            const auto started_again = [&] {
-                return written > 64 * 1024 * 1024 && std::filesystem::file_size(wal) < written / 2;
-            };
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-            std::size_t i = 0;
-            while (!started_again() && std::chrono::steady_clock::now() < deadline)
-            {
-                REQUIRE(cache.set("key-" + std::to_string(i++), v));
-                written += v.size();
-            }
-            THEN("the WAL starts again, so it holds only part of what was written")
-            {
-                REQUIRE(started_again());
-            }
-        }
-    }
-}
-
 SCENARIO("background LRU eviction never leaves dangling rows under a sustained writer", "[eviction][bg]")
 {
     GIVEN("a Cache with a small max_size written to continuously for several seconds")

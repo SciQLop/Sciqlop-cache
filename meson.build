@@ -146,7 +146,7 @@ if host_machine.system() == 'linux'
         include_directories: my_include,
         dependencies:[catch_dep, sciqlop_cache_dep, sqlite3_dep],
         install: false
-    ), timeout: 180) # writes until the WAL starts again: slow on a slow disk
+    ), timeout: 180) # writes until the WAL starts again, up to 1.2 GB
 endif
 
 bench_bgscan_exe = executable(
