@@ -618,13 +618,21 @@ class _Store : private Policies..., private _ForkAware
             sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_FULL, &pages, &copied);
         });
         // Not when a long transaction or another checkpoint was: those are soon over.
-        const bool a_read_was_in_the_way = copied < pages;
+        // copied is also 0 if another process has just started the WAL again.
+        const bool a_read_was_in_the_way = copied < pages && _wal_pages(db) > _big_wal_pages;
         if (a_read_was_in_the_way)
             state.next_catch_up = _Clock::now() + 5s;
         // Even if it returned BUSY: without the write lock it still copies, as a PASSIVE one.
         // Even if copied is 0: another process that starts the WAL again resets it.
         if (_disposable && pages > 0)
             _sync_database(db);
+    }
+
+    static int _wal_pages(sqlite3* db)
+    {
+        int pages = 0;
+        sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_NOOP, &pages, nullptr);
+        return pages;
     }
 
     // Takes no lock.
