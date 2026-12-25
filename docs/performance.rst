@@ -223,7 +223,8 @@ above 133 MB): repeated data can compress better than unique data of that size. 
 three store values with pickle protocol 5. diskcache and the default serializer keep
 the array bytes inside the pickle; :class:`~pysciqlop_cache.PickleOOBSerializer` stores
 them next to it, compressed when that pays off (see :doc:`serializers`). Median of
-three runs; the datasets are downloaded on first use (~1.6 GB).
+three runs with v0.5.0, except the sensor data: median of five with v0.5.1, which changed
+only that one. The datasets are downloaded on first use (~1.6 GB).
 
 A plain 25 MB file write takes 3.1 ms on this disk's page cache and 9.5 ms on
 ``tmpfs``, which is why these runs don't use a RAM filesystem (see the top of this
@@ -233,10 +234,9 @@ comes after.
 .. image:: ../benchmark/arrays_chart.png
     :alt: get, set and disk use vs value size for five datasets: diskcache, pickle, pickle-oob (Linux, AMD Ryzen 7 5800X)
 
-- **Writes:** pickle-oob is the fastest from 25 MB up on images, tables, fields and
-  noise, up to 12x the default serializer: 1 GB of images in 0.12 s, against 0.98 s, and
-  1.4 s for diskcache. The arrays go to disk with no copy into a pickle buffer. The
-  sensor data is the exception (1 GB: 1.9 s vs 1.2 s), see below.
+- **Writes:** pickle-oob is the fastest from 25 MB up on every dataset, up to 12x the
+  default serializer: 1 GB of images in 0.12 s, against 0.98 s, and 1.4 s for diskcache.
+  The arrays go to disk with no copy into a pickle buffer.
 - **Disk:** what compresses is what has structure: simulation fields (6x up to 100 MB),
   tables (about half), time axes (noise: 29 % saved, all of it from the time axis).
   Images don't. Each 16 MiB piece of an array is compressed only if it shrinks at least
@@ -244,14 +244,15 @@ comes after.
   save 44 % at 400 MB and 26 % at 1 GB.
 - **Reads, one thread:** below a few MB the default serializer is the fastest: the
   benchmark reads the same key again, and SciQLop Cache keeps the last loaded files open,
-  so only unpickling is left. From 100 MB, pickle-oob is the fastest on every dataset but
-  the sensor one, 2.7x to 4.6x the default serializer (1 GB of images: 0.12 s, vs 0.57 s,
-  and 0.48 s for diskcache). From 100 MB the default serializer reads slower than
+  so only unpickling is left. From 100 MB, pickle-oob is the fastest on every dataset,
+  2.7x to 4.6x the default serializer (1 GB of images: 0.12 s, vs 0.57 s, and 0.48 s for
+  diskcache). From 100 MB the default serializer reads slower than
   diskcache: its copy into the pickle runs with the GIL held.
 - **The sensor data** is a slice of a bigger column-ordered array, so its bytes aren't
-  contiguous in memory. In v0.5.0, which these charts show, they stay inside the pickle:
-  not compressed, and copied several times. Later versions copy such an array once and
-  store it like the others: the 400 MB value takes 51 % on disk instead of 89 %.
+  contiguous in memory. Since v0.5.1, pickle-oob copies such an array once, then stores
+  it like the others. Before, its bytes stayed inside the pickle: 1 GB took 1.9 s to
+  write instead of 0.19 s, 0.51 s to read instead of 0.15 s, and 89 % of its size on
+  disk instead of 53 %.
 - **Very large reads and huge pages:** a decoded array is fresh memory, and numpy asks
   the kernel for 2 MB pages for it. When free memory is fragmented, the kernel tries to
   compact it on every page fault, fails, and falls back to 4 KB pages: with 24 GB of
